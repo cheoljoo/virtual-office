@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from virtual_office.app import OfficeApp
 from virtual_office.config import Roles
 from virtual_office.demo import DemoBackend
@@ -244,3 +246,35 @@ async def test_narrow_terminal():
     async with app.run_test(size=(80, 24)) as pilot:
         await settle(app, pilot)
         assert len(app.columns) == 1
+
+
+async def test_shell_and_agent_share_status_icons():
+    backend, app = make()
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(app, pilot)
+
+        def drawn(pane_id):
+            return next(w for w in app.query(DeskWidget) if w.desk.pane_id == pane_id).render().plain
+
+        assert "(·_·)" in drawn("w1:p3") and "빈 shell" in drawn("w1:p3")
+        backend._update("w1:p3", status="done")
+        app.poll()
+        await settle(app, pilot)
+        assert "(^‿^)" in drawn("w1:p3") and "shell" in drawn("w1:p3") and "완료" in drawn("w1:p3")
+
+
+async def test_agent_desk_shows_time_of_last_status_change():
+    backend, app = make()
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(app, pilot)
+
+        def third_line():
+            widget = next(w for w in app.query(DeskWidget) if w.desk.pane_id == "w1:p1")
+            return widget.render().plain.splitlines()[2]
+
+        assert "--:--" in third_line()  # 앱을 켜기 전의 변화 시각은 모른다
+        before = datetime.now().strftime("%H:%M")
+        backend._update("w1:p1", status="done")
+        app.poll()
+        await settle(app, pilot)
+        assert {before, datetime.now().strftime("%H:%M")} & set(third_line().split())

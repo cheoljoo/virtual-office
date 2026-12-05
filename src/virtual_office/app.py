@@ -19,7 +19,7 @@ from .activity import ShellMonitor
 from .config import ROLE_PRESETS, Roles
 from .herdr import Desk, HerdrError, Room
 from .screens import ChoiceScreen, ConfirmScreen, KeysScreen, TextScreen
-from .widgets import STATUS, DeskWidget, RoomWidget, short_path
+from .widgets import STATUS, DeskWidget, RoomWidget, look, short_path
 
 ROOM_WIDTH = 38
 FILTERS = (("all", "전체"), ("agents", "에이전트만"), ("attention", "확인 필요"))
@@ -70,6 +70,7 @@ class OfficeApp(App):
         self.columns: list[list[DeskWidget]] = []
         self._layout_key: tuple | None = None
         self._statuses: dict[str, str] | None = None
+        self._since: dict[str, datetime] = {}  # 앱이 본 마지막 상태 변화 시각
         self._input_target: Desk | None = None
         self._broadcast: tuple[list[Desk], str] | None = None
         self._refreshing = False
@@ -155,11 +156,12 @@ class OfficeApp(App):
                 old = self._statuses.get(desk.pane_id)
                 if old == desk.status or desk.pane_id == self.own_pane:
                     continue
+                self._since[desk.pane_id] = datetime.now()
                 # shell 은 입력만 해도 바뀌므로 멈춤과 완료만 알린다.
                 if desk.agent is None and desk.status not in ("stalled", "done"):
                     continue
-                new_name, color = STATUS.get(desk.status, ("shell", "white"))[:2]
-                old_name = STATUS.get(old, ("shell",))[0] if old else "새 자리"
+                new_name, color = look(desk.status)[:2]
+                old_name = look(old)[0] if old else "새 자리"
                 self.write_log(f"{self.describe(desk)} {old_name} → {new_name}", color)
                 if desk.status in ("blocked", "done"):
                     self.notify(f"{self.describe(desk)}: {new_name}", markup=False,
@@ -167,6 +169,7 @@ class OfficeApp(App):
                     if desk.status == "blocked":
                         self.bell()
         self._statuses = current
+        self._since = {pane_id: at for pane_id, at in self._since.items() if pane_id in current}
 
     def write_log(self, message: str, color: str = "white") -> None:
         line = Text(f"{datetime.now():%H:%M:%S} ", style="dim")
@@ -211,7 +214,7 @@ class OfficeApp(App):
             for widget in floor.query(DeskWidget):
                 desk = self.find(widget.desk.pane_id)
                 if desk:
-                    widget.set_desk(desk, self.roles.get(desk))
+                    widget.set_desk(desk, self.roles.get(desk), self._since.get(desk.pane_id))
             self._update_info()
             return
         self._layout_key = key
@@ -225,10 +228,11 @@ class OfficeApp(App):
         heights = [0] * count
         for room, desks in shown:
             index = heights.index(min(heights))  # 가장 낮은 열에 다음 방을 놓는다
-            widgets = [DeskWidget(d, self.roles.get(d), d.pane_id == self.own_pane) for d in desks]
+            widgets = [DeskWidget(d, self.roles.get(d), d.pane_id == self.own_pane, self._since.get(d.pane_id))
+                       for d in desks]
             columns[index].append(RoomWidget(room, widgets, self.room_number(room)))
             desk_columns[index].extend(widgets)
-            heights[index] += 2 + sum(3 if d.agent else 2 if d.status in STATUS else 1 for d in desks)
+            heights[index] += 2 + sum(3 if d.agent or d.status in STATUS else 1 for d in desks)
         self.columns = desk_columns
 
         with self.batch_update():
@@ -296,7 +300,7 @@ class OfficeApp(App):
             info.update("선택한 책상이 없습니다")
             return
         text = Text(self.describe(desk) + "\n", style="bold")
-        name, color = STATUS.get(desk.status, ("shell", "white"))[:2]
+        name, color = look(desk.status)[:2]
         text.append(f"● {name}  ", style=color)
         if desk.detail:
             text.append(desk.detail + "  ", style=color)
