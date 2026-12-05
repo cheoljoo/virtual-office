@@ -54,14 +54,15 @@ class ChoiceScreen(Dialog):
 
 
 class TextScreen(Dialog):
-    def __init__(self, title: str, value: str = "", placeholder: str = "") -> None:
+    def __init__(self, title: str, value: str = "", placeholder: str = "", append: bool = False) -> None:
         super().__init__()
         self.heading, self.value, self.placeholder = title, value, placeholder
+        self.append = append  # True 면 처음 값을 선택하지 않고 이어서 입력한다
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
             yield Label(Text(self.heading))
-            yield Input(value=self.value, placeholder=self.placeholder)
+            yield Input(value=self.value, placeholder=self.placeholder, select_on_focus=not self.append)
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         self.dismiss(event.value)

@@ -1,5 +1,9 @@
 # virtual-office
 
+**virtual office for herdr**
+
+> virtual-office 는 [herdr](https://herdr.dev) 와 반드시 짝으로 사용합니다. 방, 책상, 상태, 지시 전달이 모두 실행 중인 herdr 세션에서 오므로 herdr 없이는 동작하지 않습니다(화면을 둘러보는 `make demo` 만 예외). herdr 0.9.0 에서 개발했습니다.
+
 여러 AI 에이전트가 역할을 나눠 일하는 가상 사무실을 만들고, 진행 상황을 한눈에 보며 지시할 수 있게 하는 프로젝트입니다. 대상 환경은 Linux에서 herdr로 여러 프로젝트를 동시에 작업하는 방식으로, 일부 pane은 shell만 띄워 두고 일부는 claude, agy, codex, copilot 같은 LLM에 접속해 있습니다.
 
 ## 설치와 실행
@@ -46,13 +50,36 @@ spaces
    description = "맨 위 space 의 tab 1 (virtual-office) 로 이동"
    ```
 
-3. 설정을 검사하고 다시 읽은 뒤, office 자리를 만듭니다.
+3. 한글 입력 상태에서도 쓰려면 같은 `command` 로 두 개를 더 추가합니다.
+
+   ```toml
+   [[keys.command]]
+   key = "prefix+ㅅ"
+   type = "shell"
+   command = "/home/<사용자>/.local/bin/voffice --top"
+
+   [[keys.command]]
+   key = "prefix+ctrl+t"
+   type = "shell"
+   command = "/home/<사용자>/.local/bin/voffice --top"
+   ```
+
+4. 설정을 검사하고 다시 읽은 뒤, office 자리를 만듭니다.
 
    ```bash
    herdr config check
    herdr server reload-config
    voffice --ensure-top      # 화면은 옮기지 않고 맨 위에 office 를 준비
    ```
+
+### 한글 입력 상태에서
+
+| 입력 | 설명 |
+|---|---|
+| `Ctrl+b`, `Ctrl+t` | `Ctrl` 조합은 보통 한글 입력기를 거치지 않으므로 가장 확실함 |
+| `Ctrl+b`, `ㅅ` | 입력기가 `ㅅ` 을 조합 중으로 붙잡으면 `Space` 등으로 확정해야 전달됨 |
+
+한글 입력기는 herdr 를 보는 컴퓨터에서 동작합니다. herdr 의 `[experimental] switch_ascii_input_source_in_prefix = true` 는 prefix 를 누르면 입력기를 영문으로 바꿔 주지만 macOS 와 Windows 전용이라, Linux 서버에 SSH 로 접속해 herdr 를 실행하는 구성에는 적용되지 않습니다. 그 컴퓨터에서 `herdr --remote <ssh 대상>` 으로 붙고 그쪽 설정에 켜는 방법이 있습니다.
 
 ### `prefix+t` 의 동작
 
@@ -109,8 +136,10 @@ herdr 는 shell pane 의 상태를 알려주지 않으므로, 갱신할 때마�
 
 | 키 | 동작 |
 |---|---|
+| 숫자 `1`~`9` | project 번호 입력창이 열림. 두 자리는 이어서 입력하고 `Enter` 하면 그 project 로 선택 이동 |
+| `Enter` | herdr 화면을 선택한 pane 으로 옮김 (`g` 와 같음) |
 | `/` | project 찾기: 단어를 입력하면 지금 위치 다음의 방으로 이동. 아무것도 안 쓰고 `Enter` 하면 직전 단어를 계속 찾음 |
-| `i` / `Enter` | 선택한 책상에 지시 (shell 책상이면 명령 실행) |
+| `i` | 선택한 책상에 지시 (shell 책상이면 명령 실행) |
 | `b` | 승인 필요 → 완료 → 멈춤 순으로 다음 책상 찾기 |
 | `k` | 에이전트 화면을 보며 승인 키(1, 2, y, enter, esc 등) 보내기 |
 | `g` | herdr 에서 그 pane 으로 이동 |
@@ -121,6 +150,18 @@ herdr 는 shell pane 의 상태를 알려주지 않으므로, 갱신할 때마�
 | `f` | 필터: 전체 / 에이전트만 / 확인 필요 |
 | `Esc` | 입력 취소, 사무실로 돌아가기 |
 | `q` | 종료 |
+
+## project 번호로 이동
+
+각 방의 제목에는 herdr spaces 목록과 같은 번호가 붙습니다. space 순서를 바꾸면 번호도 따라 바뀝니다.
+
+```text
+1 2 Enter     → 12번 project 선택
+↑ ↓           → 그 안에서 원하는 pane 선택
+Enter         → herdr 화면이 그 pane 으로 이동
+```
+
+돌아올 때는 `prefix+t` 를 누릅니다. shell pane 은 그 pane 이 있는 tab 으로 이동합니다.
 
 ## project 찾기
 

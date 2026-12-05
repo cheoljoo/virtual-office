@@ -1,7 +1,7 @@
 [project]
 name = "virtual-office"
 version = "0.1.0"
-description = "herdr 의 pane 과 AI 에이전트를 가상 사무실로 보여주고 지시하는 터미널 앱"
+description = "virtual office for herdr: herdr 의 pane 과 AI 에이전트를 가상 사무실로 보여주고 지시하는 터미널 앱"
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.11"

@@ -45,7 +45,7 @@ class DeskWidget(Static, can_focus=True):
         Binding("down", "app.move(0,1)", "아래", show=False),
         Binding("left", "app.move(-1,0)", "왼쪽", show=False),
         Binding("right", "app.move(1,0)", "오른쪽", show=False),
-        Binding("enter", "app.instruct", "지시"),
+        Binding("enter", "app.goto", "herdr 로 이동"),
     ]
 
     class Selected(Message):
@@ -111,6 +111,6 @@ class DeskWidget(Static, can_focus=True):
 
 
 class RoomWidget(Vertical):
-    def __init__(self, room: Room, desks: list[DeskWidget]) -> None:
+    def __init__(self, room: Room, desks: list[DeskWidget], number: int) -> None:
         super().__init__(*desks, classes="room")
-        self.border_title = escape(room.label)
+        self.border_title = escape(f"{number}. {room.label}")

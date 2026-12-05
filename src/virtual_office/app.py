@@ -37,6 +37,8 @@ class OfficeApp(App):
     AUTO_FOCUS = None  # 처음 focus 는 책상에 준다 (입력창이 아니라)
     BINDINGS = [
         Binding("slash", "search", "찾기", key_display="/"),
+        Binding("1", "number('1')", "번호 이동", key_display="1-9"),
+        *(Binding(str(n), f"number('{n}')", show=False) for n in range(2, 10)),
         Binding("i", "instruct", "지시"),
         Binding("b", "next_attention", "다음 확인필요"),
         Binding("k", "keys", "키 보내기"),
@@ -48,6 +50,10 @@ class OfficeApp(App):
         Binding("f", "filter", "필터"),
         Binding("q", "quit", "종료"),
         Binding("escape", "floor", "사무실로", show=False),
+        Binding("up", "move(0,-1)", show=False),
+        Binding("down", "move(0,1)", show=False),
+        Binding("left", "move(-1,0)", show=False),
+        Binding("right", "move(1,0)", show=False),
     ]
 
     def __init__(self, backend, roles: Roles, own_pane: str | None = None, interval: float = 2.0,
@@ -85,7 +91,7 @@ class OfficeApp(App):
                 with VerticalScroll(id="screen"):
                     yield Static(id="output")
                 yield RichLog(id="log", wrap=True, max_lines=200)
-        yield Input(id="command", placeholder="i 또는 Enter 로 지시 입력")
+        yield Input(id="command", placeholder="i 로 지시 입력")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -199,7 +205,7 @@ class OfficeApp(App):
         shown = [(r, [d for d in r.desks if self._visible(d)]) for r in self.rooms]
         shown = [(r, ds) for r, ds in shown if ds]
         count = max(1, (floor.size.width - 2) // ROOM_WIDTH)
-        key = (count, tuple((r.workspace_id, r.label, tuple((d.pane_id, d.agent is None) for d in ds))
+        key = (count, tuple((r.workspace_id, r.label, self.room_number(r), tuple((d.pane_id, d.agent is None) for d in ds))
                             for r, ds in shown))
         if key == self._layout_key:
             for widget in floor.query(DeskWidget):
@@ -210,7 +216,8 @@ class OfficeApp(App):
             return
         self._layout_key = key
 
-        had_focus = isinstance(self.screen_stack[0].focused, DeskWidget)
+        # 다른 tab 을 보는 동안에는 Textual 이 focus 를 비워 둔다. 그때 다시 그려도 책상에 돌려준다.
+        had_focus = isinstance(self.screen_stack[0].focused, DeskWidget | None)
         first_time = not any(self.columns)
         offset = floor.scroll_y
         columns: list[list[RoomWidget]] = [[] for _ in range(count)]
@@ -219,7 +226,7 @@ class OfficeApp(App):
         for room, desks in shown:
             index = heights.index(min(heights))  # 가장 낮은 열에 다음 방을 놓는다
             widgets = [DeskWidget(d, self.roles.get(d), d.pane_id == self.own_pane) for d in desks]
-            columns[index].append(RoomWidget(room, widgets))
+            columns[index].append(RoomWidget(room, widgets, self.room_number(room)))
             desk_columns[index].extend(widgets)
             heights[index] += 2 + sum(3 if d.agent else 2 if d.status in STATUS else 1 for d in desks)
         self.columns = desk_columns
@@ -238,7 +245,7 @@ class OfficeApp(App):
         if target is None and widgets and not typing:
             target = next((w for w in widgets if w.desk.status == "blocked"), widgets[0])
             self.select(target.desk.pane_id)
-        if target and (had_focus or first_time) and len(self.screen_stack) == 1:
+        if target and (had_focus or first_time):
             target.focus(scroll_visible=first_time)
         self._update_info()
 
@@ -298,10 +305,13 @@ class OfficeApp(App):
         info.update(text)
         if base.focused is not command:
             kind = "셸 명령" if desk.agent is None else "지시"
-            command.placeholder = f"{desk.pane_id} 에 보낼 {kind} (i / Enter)"
+            command.placeholder = f"{desk.pane_id} 에 보낼 {kind} (i) · Enter: herdr 로 이동"
 
     def action_move(self, dx: int, dy: int) -> None:
         focused = self.focused
+        if focused is None:  # focus 를 잃었으면 첫 방향키로 선택해 둔 책상을 되찾는다
+            self.action_floor()
+            return
         for x, column in enumerate(self.columns):
             if focused in column:
                 break
@@ -384,9 +394,33 @@ class OfficeApp(App):
         current = self.find(self.selected)
         here = order.index(current.workspace_id) if current else -1
         room = next((r for r in shown if order.index(r.workspace_id) > here), shown[0])
+        self.focus_room(room)
+        self.notify(f"/{query}  {self.room_number(room)}. {room.label}  ({shown.index(room) + 1}/{len(shown)})",
+                    markup=False, timeout=3)
+
+    def room_number(self, room: Room) -> int:
+        return room.number or self.rooms.index(room) + 1
+
+    def focus_room(self, room: Room) -> bool:
+        """방의 첫 에이전트 책상(없으면 첫 책상)을 고른다."""
         desks = [d for d in room.desks if self._visible(d)]
+        if not desks:
+            return False
         self.focus_desk(next((d for d in desks if d.agent), desks[0]).pane_id)
-        self.notify(f"/{query}  {room.label}  ({shown.index(room) + 1}/{len(shown)})", markup=False, timeout=3)
+        return True
+
+    def action_number(self, first: str) -> None:
+        def entered(value: str | None) -> None:
+            if value is None or not value.strip():
+                return
+            number = value.strip()
+            room = next((r for r in self.rooms if str(self.room_number(r)) == number), None)
+            if room is None:
+                self.notify(f"{number}번 project 가 없습니다", severity="warning", markup=False)
+            elif not self.focus_room(room):
+                self.notify(f"{number}번은 현재 필터에 가려져 있습니다 (f 로 변경)", severity="warning")
+
+        self.push_screen(TextScreen("project 번호 (Enter 로 이동)", first, append=True), entered)
 
     # ── 지시와 조작 ─────────────────────────────────────────
 
@@ -429,7 +463,7 @@ class OfficeApp(App):
             self.action_floor()
             self._deliver(target, text)
         else:
-            self.notify("i 또는 Enter 로 대상을 정한 뒤 입력하세요", severity="warning")
+            self.notify("i 로 대상을 정한 뒤 입력하세요", severity="warning")
 
     @work(thread=True, group="action")
     def _deliver(self, target: Desk, text: str, force: bool = False) -> None:

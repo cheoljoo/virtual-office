@@ -41,6 +41,7 @@ class Room:
     workspace_id: str
     label: str
     desks: tuple[Desk, ...]
+    number: int = 0  # herdr spaces 목록의 번호. 0 이면 목록 순서를 쓴다
 
 
 def parse_snapshot(snapshot: dict) -> list[Room]:
@@ -62,7 +63,8 @@ def parse_snapshot(snapshot: dict) -> list[Room]:
         )
     workspaces = sorted(snapshot.get("workspaces", []), key=lambda w: w.get("number", 0))
     return [
-        Room(w["workspace_id"], w.get("label") or w["workspace_id"], tuple(desks.get(w["workspace_id"], ())))
+        Room(w["workspace_id"], w.get("label") or w["workspace_id"], tuple(desks.get(w["workspace_id"], ())),
+             w.get("number", 0))
         for w in workspaces
     ]
 
@@ -167,15 +169,16 @@ class HerdrBackend:
     def send_key(self, pane_id: str, key: str) -> None:
         self._run("agent", "send-keys", pane_id, key)
 
+    def focus(self, desk: Desk) -> None:
+        # agent focus 만으로는 요청은 성공해도 보고 있는 화면이 넘어가지 않는다.
+        # prefix+t 와 같은 workspace → tab 순서로 옮기고, 분할 화면 안의 에이전트는 그다음에 고른다.
+        self.focus_tab({"workspace_id": desk.workspace_id, "tab_id": desk.tab_id})
+        if desk.agent:
+            self._run("agent", "focus", desk.pane_id)
+
     def focus_tab(self, tab: dict) -> None:
         self._run("workspace", "focus", tab["workspace_id"])
         self._run("tab", "focus", tab["tab_id"])
-
-    def focus(self, desk: Desk) -> None:
-        if desk.agent:
-            self._run("agent", "focus", desk.pane_id)
-        else:
-            self._run("tab", "focus", desk.tab_id)
 
     def available_kinds(self) -> list[str]:
         return [kind for kind in AGENT_KINDS if shutil.which(kind)]

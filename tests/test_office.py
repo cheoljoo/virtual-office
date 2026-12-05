@@ -1,7 +1,7 @@
 from virtual_office.app import OfficeApp
 from virtual_office.config import Roles
 from virtual_office.demo import DemoBackend
-from virtual_office.herdr import Desk, parse_snapshot, top_tab
+from virtual_office.herdr import Desk, HerdrBackend, Room, parse_snapshot, top_tab
 from virtual_office.screens import ConfirmScreen, KeysScreen
 from virtual_office.widgets import DeskWidget
 
@@ -42,6 +42,16 @@ def test_top_tab_is_first_tab_of_first_space():
                  {"tab_id": "w5:t2", "workspace_id": "w5", "number": 2}],
     }
     assert top_tab(snapshot)["tab_id"] == "w5:t2"
+
+
+def test_focus_switches_workspace_and_tab_before_agent():
+    backend, calls = HerdrBackend(), []
+    backend._run = lambda *args, **kwargs: calls.append(args)
+    backend.focus(Desk("w2:p3", "w2:t1", "w2", "/a", agent="claude"))
+    assert calls == [("workspace", "focus", "w2"), ("tab", "focus", "w2:t1"), ("agent", "focus", "w2:p3")]
+    calls.clear()
+    backend.focus(Desk("w2:p4", "w2:t2", "w2", "/a"))
+    assert calls == [("workspace", "focus", "w2"), ("tab", "focus", "w2:t2")]
 
 
 def test_roles_persist_and_check_cwd(tmp_path):
@@ -197,6 +207,36 @@ async def test_slash_search_moves_forward_and_repeats():
         await pilot.press("escape")
         await settle(app, pilot)
         assert app.find(app.selected).workspace_id == "w2"
+
+
+async def test_number_selects_project_and_enter_goes_to_herdr():
+    backend, app = make()
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(app, pilot)
+        titles = [str(w.border_title) for w in app.query(".room")]
+        assert sorted(titles) == ["1. web-shop", "2. data-pipeline", "3. docs"]
+        await pilot.press("3")
+        await pilot.pause()
+        await pilot.press("enter")
+        await settle(app, pilot)
+        assert app.selected == "w3:p1"
+        assert not backend.calls  # 번호 선택만으로는 herdr 화면을 옮기지 않는다
+        await pilot.press("down", "enter")
+        await settle(app, pilot)
+        assert backend.calls == [("focus", "w3:p2")]
+
+
+async def test_two_digit_project_number():
+    backend, app = make()
+    backend.rooms = [Room(f"w{n}", f"p{n}", (Desk(f"w{n}:p1", f"w{n}:t1", f"w{n}", "~"),), n)
+                     for n in range(1, 15)]
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(app, pilot)
+        await pilot.press("1")
+        await pilot.pause()
+        await pilot.press("2", "enter")
+        await settle(app, pilot)
+        assert app.selected == "w12:p1"
 
 
 async def test_narrow_terminal():
