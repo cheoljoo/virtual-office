@@ -7,7 +7,8 @@ from virtual_office.config import Roles
 from virtual_office.demo import DemoBackend
 from virtual_office.herdr import Desk, HerdrBackend, Room, parse_snapshot, top_tab
 from virtual_office.screens import ConfirmScreen, KeysScreen
-from virtual_office.widgets import EMOJI, KIND_DOTS, OTHER_DOT, STATUS, DeskWidget, face_of
+from virtual_office.widgets import (EMOJI, KIND_COLORS, OTHER_COLOR, SPINNER, STATUS, DeskWidget, dot_color,
+                                    face_of)
 
 SIZE = (160, 45)
 
@@ -370,22 +371,23 @@ async def test_e_key_toggles_icons():
             assert face in drawn()
 
 
-async def test_emoji_marks_agent_kind_with_a_colored_dot():
-    expected = {"w1:p1": "🔨🟡", "w1:p2": "✋🟢", "w2:p1": "✅🔵", "w2:p2": "⏳🟣"}
+async def test_emoji_colors_the_small_dot_by_agent_kind():
+    expected = {"w1:p1": "claude", "w1:p2": "codex", "w2:p1": "agy", "w2:p2": "copilot"}
     for lines in (1, 2, 3):
         _, app = make(icons="emoji", desk_lines=lines)
         async with app.run_test(size=SIZE) as pilot:
             await settle(app, pilot)
-            desks = {w.desk.pane_id: w.render().plain.splitlines()[0] for w in app.query(DeskWidget)}
-            assert all(mark in desks[pane] for pane, mark in expected.items())
-            assert not any(dot in desks["w1:p3"] for dot in (*KIND_DOTS.values(), OTHER_DOT))  # shell
-            # 점이 있어도 없어도 이름이 시작하는 칸은 같다
-            if lines == 1:
-                assert cell_len(desks["w1:p1"].split("claude")[0]) == cell_len(desks["w1:p3"].split("shell")[0])
+            desks = {w.desk.pane_id: w.render() for w in app.query(DeskWidget)}
+            for pane, agent in expected.items():
+                text = desks[pane]
+                dots = [text.plain[s.start:s.end] for s in text.spans if s.style == KIND_COLORS[agent]]
+                assert len(dots) == 1 and dots[0].strip() in ("●", *SPINNER)
 
-    _, app = make()  # 기본 아이콘에는 점이 없다
+    _, app = make()  # 기본 아이콘의 점은 상태 색이다
     async with app.run_test(size=SIZE) as pilot:
         await settle(app, pilot)
-        assert not any(d in w.render().plain for w in app.query(DeskWidget) for d in KIND_DOTS.values())
-    assert OTHER_DOT in face_of("idle", "emoji", "gemini")
-    assert {cell_len(face_of("idle", "emoji", a)) for a in (None, "gemini", *KIND_DOTS)} == {5}
+        styles = {s.style for w in app.query(DeskWidget) for s in w.render().spans}
+        assert not styles & set(KIND_COLORS.values())
+    assert dot_color("idle", "emoji", "gemini") == OTHER_COLOR
+    assert dot_color("done", "emoji") == STATUS["done"][1]  # 상태가 있는 shell
+    assert cell_len(face_of("idle", "emoji")) == 5

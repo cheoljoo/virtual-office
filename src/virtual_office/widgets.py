@@ -37,21 +37,27 @@ EMOJI = {"working": "🔨", "blocked": "✋", "done": "✅", "watching": "🔍",
              "idle": "⏳", "unknown": "❓", "shell": "💤"}
 
 
-# 그림 문자에서 얼굴 옆에 붙는 에이전트 종류 표시
-KIND_DOTS = {"claude": "🟡", "agy": "🔵", "codex": "🟢", "copilot": "🟣"}
-OTHER_DOT = "⚪"
+# 그림 문자일 때 이름 앞의 작은 점(작업 중에는 회전 점)에 칠하는 에이전트 종류의 색
+KIND_COLORS = {"claude": "#ffd700", "agy": "#3b8eff", "codex": "#23d160", "copilot": "#b66dff"}
+OTHER_COLOR = "#e0e0e0"
 
 
 def look(status: str) -> tuple:
     return EMPTY if status == "shell" else STATUS.get(status, STATUS["unknown"])
 
 
-def face_of(status: str, icons: str = "default", agent: str | None = None) -> str:
+def face_of(status: str, icons: str = "default") -> str:
     if icons == "emoji":
-        # 기본 얼굴과 같은 5칸으로 맞춰 줄이 어긋나지 않게 한다. shell 은 점 없이 빈칸.
-        dot = KIND_DOTS.get(agent, OTHER_DOT) if agent else "  "
-        return f" {EMOJI.get(status, EMOJI['unknown'])}{dot}"
+        # 기본 얼굴과 같은 5칸으로 맞춰 줄이 어긋나지 않게 한다.
+        return f" {EMOJI.get(status, EMOJI['unknown'])}  "
     return look(status)[2]
+
+
+def dot_color(status: str, icons: str = "default", agent: str | None = None) -> str:
+    """이름 앞 작은 점의 색. 그림 문자는 상태를 그림으로 알 수 있으므로 점으로 종류를 나타낸다."""
+    if icons == "emoji" and agent:
+        return KIND_COLORS.get(agent, OTHER_COLOR)
+    return look(status)[1]
 
 
 def short_path(path: str) -> str:
@@ -119,18 +125,20 @@ class DeskWidget(Static, can_focus=True):
         width = max(self.content_size.width, 24)
         me = " ★나" if self.is_self else ""
         name, color, _, bodies = look(desk.status)
-        face = face_of(desk.status, getattr(self.app, "icons", "default"), desk.agent)
+        icons = getattr(self.app, "icons", "default")
+        face = face_of(desk.status, icons)
+        dot = dot_color(desk.status, icons, desk.agent)
         lines = getattr(self.app, "desk_lines", 3)
         empty = desk.agent is None and desk.status == "shell"
         if lines == 1:
-            return self._one_line(face.strip(), color, empty, width)
+            return self._one_line(face.strip(), color, dot, empty, width)
         if empty:
             label = "shell" + (f" · {self.role}" if self.role else "") + me
             note = "voffice (이 앱)" if self.is_self else name
             return Text(fit(f" {face}  {label} · {note}  {short_path(desk.cwd)}", width), style="dim", no_wrap=True)
 
         body = bodies[self.frame % len(bodies)]
-        if getattr(self.app, "icons", "default") == "emoji":
+        if icons == "emoji":
             body = body.replace("☕", EMOJI["idle"])  # 몸통에 든 그림도 얼굴과 맞춘다
         spin = f"{SPINNER[self.frame % len(SPINNER)]} " if desk.status == "working" else "● "
         head = (desk.agent or "shell") + (f" · {self.role}" if self.role else "") + me
@@ -139,13 +147,16 @@ class DeskWidget(Static, can_focus=True):
         if lines == 2:
             state = spin + name
             text.append(fit(head, width - 10 - cell_len(state)), style="bold")
-            text.append(f"  {state}\n", style=color)
+            text.append("  ")
+            text.append(spin, style=dot)
+            text.append(name + "\n", style=color)
             text.append(f"{set_cell_size(body, 7)} ", style=color)
             text.append(fit(self._what(), width - 8), style="italic")
             return text
         text.append(fit(head, width - 9) + "\n", style="bold")
         text.append(f"{set_cell_size(body, 7)}  ", style=color)
-        text.append(spin + name + "\n", style=color)
+        text.append(spin, style=dot)
+        text.append(name + "\n", style=color)
         text.append(" ▔▔▔▔▔  ", style="#8b6b4a")
         text.append(fit(self._what(), width - 9), style="italic")
         return text
@@ -157,18 +168,19 @@ class DeskWidget(Static, can_focus=True):
             return f"{stamp(self.since)} {title}"
         return title
 
-    def _one_line(self, face: str, color: str, empty: bool, width: int) -> Text:
+    def _one_line(self, face: str, color: str, dot: str, empty: bool, width: int) -> Text:
         """상태 이름 없이 아이콘과 색으로 구분한다."""
         desk = self.desk
-        # 글자 얼굴은 폭이 서로 다르고 shell 에는 종류 점이 없으므로 뒤의 열을 맞춘다.
-        face = set_cell_size(face, 6 if getattr(self.app, "icons", "default") == "default" else 4)
+        # 글자 얼굴은 폭이 서로 다르므로 뒤의 열을 맞춘다.
+        face = set_cell_size(face, 6 if getattr(self.app, "icons", "default") == "default" else 2)
         if empty:
             spin = "·"
         else:
             spin = SPINNER[self.frame % len(SPINNER)] if desk.status == "working" else "●"
         head = (desk.agent or "shell") + (f"·{self.role}" if self.role else "") + (" ★나" if self.is_self else "")
         text = Text(no_wrap=True, overflow="crop")
-        text.append(f"{face} {spin} ", style="dim" if empty else color)
+        text.append(f"{face} ", style="dim" if empty else color)
+        text.append(f"{spin} ", style="dim" if empty else dot)
         text.append(fit(head, width - text.cell_len), style="dim" if empty else "bold")
         rest = width - text.cell_len - 2
         if rest > 1:

@@ -26,18 +26,22 @@ def go_home(focus: bool, options: tuple[str, ...] = ()) -> None:
         sys.exit(f"virtual-office 로 이동 실패: {error}")
 
 
+def columns(value: str) -> int | str:
+    return value if value == "auto" else int(value)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="voffice", description="herdr 가상 사무실")
     parser.add_argument("--demo", action="store_true", help="herdr 없이 가짜 데이터로 실행")
     parser.add_argument("--interval", type=float, default=2.0, help="갱신 주기(초), 기본 2")
     parser.add_argument("--quiet", type=float, default=QUIET_SECONDS,
                         help="shell 출력이 이 시간(초) 동안 그대로면 멈춤/완료로 판정, 기본 10")
-    parser.add_argument("--icon", choices=ICON_SETS, default="default",
-                        help="책상 아이콘: default (글자 얼굴) 또는 emoji (그림 문자)")
-    parser.add_argument("--status", type=int, choices=DESK_LINES, default=3,
-                        help="책상 하나의 줄 수: 3 (기본), 2, 1")
-    parser.add_argument("--column", type=int, choices=COLUMN_CHOICES,
-                        help="방의 열 수: 2 또는 3. 없으면 터미널 너비에 맞춤")
+    parser.add_argument("--icon", choices=ICON_SETS, default="emoji",
+                        help="책상 아이콘: emoji (그림 문자, 기본) 또는 default (글자 얼굴)")
+    parser.add_argument("--status", type=int, choices=DESK_LINES, default=1,
+                        help="책상 하나의 줄 수: 1 (기본), 2, 3")
+    parser.add_argument("--column", type=columns, choices=(*COLUMN_CHOICES, "auto"), default=3,
+                        help="방의 열 수: 3 (기본), 2, auto (터미널 너비에 맞춤)")
     parser.add_argument("--top", action="store_true",
                         help="맨 위 space 의 tab 1 에 voffice 를 띄우고 그리로 이동 (herdr 키 설정용)")
     parser.add_argument("--ensure-top", action="store_true",
@@ -46,11 +50,8 @@ def main() -> None:
 
     if args.top or args.ensure_top:
         # 새로 띄우게 되면 같은 모양으로 띄운다.
-        options = [f"--icon={args.icon}"] if args.icon != "default" else []
-        if args.status != 3:
-            options.append(f"--status={args.status}")
-        if args.column:
-            options.append(f"--column={args.column}")
+        options = [f"--{name}={getattr(args, name)}" for name in ("icon", "status", "column")
+                   if getattr(args, name) != parser.get_default(name)]
         go_home(focus=args.top, options=tuple(options))
         return
 
@@ -65,7 +66,7 @@ def main() -> None:
 
     OfficeApp(backend, roles, own_pane=own_pane, interval=max(args.interval, 0.5),
               monitor=ShellMonitor(quiet=max(args.quiet, 1.0)), icons=args.icon, desk_lines=args.status,
-              floor_columns=args.column).run()
+              floor_columns=None if args.column == "auto" else args.column).run()
 
 
 if __name__ == "__main__":
