@@ -1,0 +1,39 @@
+#summary { height: 1; background: $panel; }
+#floor { width: 1fr; padding: 0 1; }
+#columns { height: auto; }
+.column { width: 1fr; height: auto; }
+.room {
+    height: auto;
+    border: round $primary;
+    border-title-color: $text;
+    border-title-style: bold;
+    margin-right: 1;
+}
+.desk { height: auto; padding: 0 1; }
+.desk.-stalled { background: $warning 10%; }
+.desk.-blocked { background: $error 20%; }
+.desk.-selected { background: $accent 15%; }
+.desk:focus { background: $accent 35%; }
+#side { width: 45%; max-width: 110; }
+#info { height: 4; padding: 0 1; }
+#screen { height: 1fr; border: round $secondary; padding: 0 1; }
+#screen:focus { border: round $accent; }
+#log { height: 9; background: $background; border: round $secondary; padding: 0 1; }
+#command { margin: 0; }
+#empty { padding: 2; }
+
+ConfirmScreen, ChoiceScreen, TextScreen, KeysScreen { align: center middle; }
+.dialog {
+    width: 72;
+    max-width: 95%;
+    height: auto;
+    max-height: 90%;
+    background: $surface;
+    border: thick $accent;
+    padding: 1 2;
+}
+.dialog.wide { width: 90%; height: 85%; }
+.dialog OptionList { height: auto; max-height: 14; }
+.buttons { height: auto; align-horizontal: right; margin-top: 1; }
+.buttons Button { margin-left: 1; }
+#keys-view { height: 1fr; border: round $secondary; }

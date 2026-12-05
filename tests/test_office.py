@@ -1,0 +1,206 @@
+from virtual_office.app import OfficeApp
+from virtual_office.config import Roles
+from virtual_office.demo import DemoBackend
+from virtual_office.herdr import Desk, parse_snapshot, top_tab
+from virtual_office.screens import ConfirmScreen, KeysScreen
+from virtual_office.widgets import DeskWidget
+
+SIZE = (160, 45)
+
+
+def make(**kwargs):
+    backend = DemoBackend()
+    return backend, OfficeApp(backend, Roles(None), interval=0.5, **kwargs)
+
+
+async def settle(app, pilot):
+    await pilot.pause()
+    await app.workers.wait_for_complete()
+    await pilot.pause()
+
+
+def test_parse_snapshot():
+    rooms = parse_snapshot({
+        "workspaces": [{"workspace_id": "w2", "label": "b", "number": 2},
+                       {"workspace_id": "w1", "label": "a", "number": 1}],
+        "panes": [
+            {"pane_id": "w1:p1", "tab_id": "w1:t1", "workspace_id": "w1", "cwd": "/x",
+             "agent": "claude", "agent_status": "working", "terminal_title_stripped": "t"},
+            {"pane_id": "w1:p2", "tab_id": "w1:t2", "workspace_id": "w1", "cwd": "/x",
+             "agent_status": "unknown"},
+        ],
+    })
+    assert [r.label for r in rooms] == ["a", "b"]
+    assert [d.status for d in rooms[0].desks] == ["working", "shell"]
+
+
+def test_top_tab_is_first_tab_of_first_space():
+    snapshot = {
+        "workspaces": [{"workspace_id": "w9", "number": 2}, {"workspace_id": "w5", "number": 1}],
+        "tabs": [{"tab_id": "w9:t1", "workspace_id": "w9", "number": 1},
+                 {"tab_id": "w5:t3", "workspace_id": "w5", "number": 3},
+                 {"tab_id": "w5:t2", "workspace_id": "w5", "number": 2}],
+    }
+    assert top_tab(snapshot)["tab_id"] == "w5:t2"
+
+
+def test_roles_persist_and_check_cwd(tmp_path):
+    path = tmp_path / "roles.json"
+    desk = Desk("w1:p1", "w1:t1", "w1", "/a")
+    Roles(path).set(desk, "개발")
+    assert Roles(path).get(desk) == "개발"
+    assert Roles(path).get(Desk("w1:p1", "w1:t1", "w1", "/other")) == ""
+
+
+def test_broken_roles_file_is_kept(tmp_path):
+    path = tmp_path / "roles.json"
+    path.write_text("{broken")
+    Roles(path)
+    assert (tmp_path / "roles.json.bak").read_text() == "{broken"
+
+
+async def test_blocked_desk_selected_and_key_sent():
+    backend, app = make()
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(app, pilot)
+        assert len(app.query(DeskWidget)) == 7
+        assert app.selected == "w1:p2"  # 승인 대기 자리를 먼저 고른다
+        await pilot.press("k")
+        await settle(app, pilot)
+        assert isinstance(app.screen, KeysScreen)
+        await pilot.press("1")
+        await settle(app, pilot)
+        assert ("key", "w1:p2", "1") in backend.calls
+
+
+async def test_instruct_agent():
+    backend, app = make()
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(app, pilot)
+        app.focus_desk("w3:p1")
+        await pilot.pause()
+        await pilot.press("i", *"go", "enter")
+        await settle(app, pilot)
+        assert ("prompt", "w3:p1", "go") in backend.calls
+
+
+async def test_instruction_not_run_in_shell_when_agent_left():
+    backend, app = make()
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(app, pilot)
+        app.focus_desk("w3:p1")
+        await pilot.pause()
+        await pilot.press("i", *"rm")
+        backend._update("w3:p1", agent=None, status="shell")
+        await pilot.press("enter")
+        await settle(app, pilot)
+        assert not [c for c in backend.calls if c[0] in ("run", "prompt")]
+
+
+async def test_own_pane_is_protected():
+    backend, app = make(own_pane="w3:p1")
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(app, pilot)
+        app.focus_desk("w3:p1")
+        await pilot.pause()
+        await pilot.press("i", *"go", "enter")
+        await settle(app, pilot)
+        assert not [c for c in backend.calls if c[0] != "focus"]
+
+
+async def test_broadcast_confirms_and_skips_busy():
+    backend, app = make()
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(app, pilot)
+        app.focus_desk("w2:p1")
+        await pilot.pause()
+        await pilot.press("a")
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.press(*"hi", "enter")
+        await pilot.pause()
+        assert isinstance(app.screen, ConfirmScreen)
+        assert not backend.calls
+        await pilot.click("#yes")
+        await settle(app, pilot)
+        assert sorted(c[1] for c in backend.calls) == ["w2:p1", "w2:p2"]
+
+
+async def test_hire_and_filter_and_navigation():
+    backend, app = make()
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(app, pilot)
+        await pilot.press("h")
+        await pilot.pause()
+        await pilot.press("enter")
+        await settle(app, pilot)
+        assert ("start", "w1:p4", "claude") in backend.calls
+        await pilot.press("f")
+        await settle(app, pilot)
+        assert all(w.desk.agent for w in app.query(DeskWidget))
+        before = app.selected
+        await pilot.press("down")
+        await pilot.pause()
+        assert app.selected != before
+
+
+async def test_updates_while_dialog_open():
+    backend, app = make()
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(app, pilot)
+        await pilot.press("r")
+        await pilot.pause()
+        dialog = app.screen
+        await pilot.press("h", "a")  # 사무실 단축키는 대화상자 위에서 동작하지 않는다
+        assert app.screen is dialog
+        backend._update("w1:p1", status="done")
+        app.poll()
+        await settle(app, pilot)
+        assert app.find("w1:p1").status == "done"
+        await pilot.press("escape")
+        await settle(app, pilot)
+        assert app.screen is not dialog
+
+
+async def test_assign_role():
+    _, app = make()
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(app, pilot)
+        await pilot.press("r")
+        await pilot.pause()
+        await pilot.press("down", "down", "enter")
+        await settle(app, pilot)
+        assert app.roles.get(app.find("w1:p2")) == "개발"
+
+
+async def test_slash_search_moves_forward_and_repeats():
+    _, app = make()
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(app, pilot)
+
+        async def search(*keys):
+            await pilot.press("slash")
+            await pilot.pause()
+            await pilot.press(*keys, "enter")
+            await settle(app, pilot)
+            return app.find(app.selected).workspace_id
+
+        app.focus_desk("w1:p1")
+        await pilot.pause()
+        assert await search("D") == "w2"  # data-pipeline, 대소문자 무시
+        assert await search() == "w3"  # 빈 입력: docs
+        assert await search("slash") == "w2"  # 끝에서 처음으로
+        assert await search(*"zzz") == "w2"  # 없으면 그대로
+        await pilot.press("slash")
+        await pilot.pause()
+        await pilot.press("escape")
+        await settle(app, pilot)
+        assert app.find(app.selected).workspace_id == "w2"
+
+
+async def test_narrow_terminal():
+    _, app = make()
+    async with app.run_test(size=(80, 24)) as pilot:
+        await settle(app, pilot)
+        assert len(app.columns) == 1
