@@ -1,11 +1,13 @@
 from datetime import datetime
 
+from rich.cells import cell_len
+
 from virtual_office.app import OfficeApp
 from virtual_office.config import Roles
 from virtual_office.demo import DemoBackend
 from virtual_office.herdr import Desk, HerdrBackend, Room, parse_snapshot, top_tab
 from virtual_office.screens import ConfirmScreen, KeysScreen
-from virtual_office.widgets import DeskWidget
+from virtual_office.widgets import EMOJI, KIND_DOTS, OTHER_DOT, STATUS, DeskWidget, face_of
 
 SIZE = (160, 45)
 
@@ -278,3 +280,112 @@ async def test_agent_desk_shows_time_of_last_status_change():
         app.poll()
         await settle(app, pilot)
         assert {before, datetime.now().strftime("%H:%M")} & set(third_line().split())
+
+
+async def test_icon_option_switches_faces_and_keeps_width():
+    for icons, working, empty in (("default", "(•ᴗ•)", "(·_·)"), ("emoji", "🔨", "💤")):
+        _, app = make(icons=icons)
+        async with app.run_test(size=SIZE) as pilot:
+            await settle(app, pilot)
+            drawn = {w.desk.pane_id: w.render().plain for w in app.query(DeskWidget)}
+            assert working in drawn["w1:p1"] and empty in drawn["w1:p3"]
+    assert cell_len(face_of("working", "emoji")) == cell_len(face_of("working"))
+    assert set(EMOJI) == {*STATUS, "shell"}
+    assert EMOJI["idle"] == "⏳"
+    # 폭이 다르면 책상의 줄이 어긋난다
+    assert all(cell_len(face) == 2 and "\ufe0f" not in face for face in EMOJI.values())
+
+
+async def test_status_option_sets_desk_height():
+    for icons in ("default", "emoji"):
+        for lines in (1, 2, 3):
+            backend, app = make(icons=icons, desk_lines=lines)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(app, pilot)
+                desks = {w.desk.pane_id: w for w in app.query(DeskWidget)}
+                agent = desks["w1:p1"]
+                assert agent.size.height == lines
+                assert desks["w1:p3"].size.height == 1  # 빈 shell
+                drawn = agent.render().plain.splitlines()
+                assert len(drawn) == lines and all(cell_len(row) <= agent.content_size.width for row in drawn)
+                assert "claude" in drawn[0]
+                assert ("작업 중" in "".join(drawn)) == (lines > 1)
+                before = agent.render().plain
+                agent.tick()
+                assert agent.render().plain != before  # 작업 중은 어느 모양에서나 움직인다
+
+
+async def test_v_key_cycles_desk_lines_and_keeps_selection():
+    _, app = make()
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(app, pilot)
+        app.focus_desk("w3:p1")
+        await pilot.pause()
+        for lines in (2, 1, 3):
+            await pilot.press("v")
+            await settle(app, pilot)
+            widget = next(w for w in app.query(DeskWidget) if w.desk.pane_id == "w3:p1")
+            assert app.desk_lines == lines and widget.size.height == lines
+            assert app.selected == "w3:p1" and app.focused is widget
+        await pilot.press("down")
+        await pilot.pause()
+        assert app.selected == "w3:p2"
+
+
+async def test_c_key_toggles_columns():
+    _, app = make(floor_columns=3)
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(app, pilot)
+        assert len(app.columns) == 3
+        app.focus_desk("w3:p1")
+        await pilot.pause()
+        for count in (2, 3, 2):
+            await pilot.press("c")
+            await settle(app, pilot)
+            assert len(app.columns) == count and len(app.query(".column")) == count
+            assert app.selected == "w3:p1" and isinstance(app.focused, DeskWidget)
+
+
+async def test_c_key_starts_from_automatic_layout():
+    _, app = make()
+    async with app.run_test(size=(80, 24)) as pilot:
+        await settle(app, pilot)
+        assert len(app.columns) == 1
+        await pilot.press("c")
+        await settle(app, pilot)
+        assert len(app.columns) == 2
+
+
+async def test_e_key_toggles_icons():
+    _, app = make()
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(app, pilot)
+
+        def drawn():
+            return next(w for w in app.query(DeskWidget) if w.desk.pane_id == "w1:p1").render().plain
+
+        for face in ("🔨", "(•ᴗ•)"):
+            await pilot.press("e")
+            await pilot.pause()
+            assert face in drawn()
+
+
+async def test_emoji_marks_agent_kind_with_a_colored_dot():
+    expected = {"w1:p1": "🔨🟡", "w1:p2": "✋🟢", "w2:p1": "✅🔵", "w2:p2": "⏳🟣"}
+    for lines in (1, 2, 3):
+        _, app = make(icons="emoji", desk_lines=lines)
+        async with app.run_test(size=SIZE) as pilot:
+            await settle(app, pilot)
+            desks = {w.desk.pane_id: w.render().plain.splitlines()[0] for w in app.query(DeskWidget)}
+            assert all(mark in desks[pane] for pane, mark in expected.items())
+            assert not any(dot in desks["w1:p3"] for dot in (*KIND_DOTS.values(), OTHER_DOT))  # shell
+            # 점이 있어도 없어도 이름이 시작하는 칸은 같다
+            if lines == 1:
+                assert cell_len(desks["w1:p1"].split("claude")[0]) == cell_len(desks["w1:p3"].split("shell")[0])
+
+    _, app = make()  # 기본 아이콘에는 점이 없다
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(app, pilot)
+        assert not any(d in w.render().plain for w in app.query(DeskWidget) for d in KIND_DOTS.values())
+    assert OTHER_DOT in face_of("idle", "emoji", "gemini")
+    assert {cell_len(face_of("idle", "emoji", a)) for a in (None, "gemini", *KIND_DOTS)} == {5}

@@ -1,7 +1,7 @@
 import pytest
 
 from virtual_office.herdr import HerdrError
-from virtual_office.home import HOME_LABEL, ensure_home, is_office
+from virtual_office.home import HOME_LABEL, ensure_home, is_office, voffice_command
 
 
 class Fake:
@@ -68,3 +68,7 @@ def test_does_not_type_into_another_program():
 def test_one_shot_runs_are_not_the_office():
     assert not is_office({"argv": ["/x/voffice", "--top"]})
     assert is_office({"argv": ["uv", "run", "voffice"]})
+
+
+def test_options_are_passed_to_the_new_office():
+    assert voffice_command("/x/voffice", ("--icon=emoji",)) == "/x/voffice --icon=emoji"

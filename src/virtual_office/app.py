@@ -19,9 +19,10 @@ from .activity import ShellMonitor
 from .config import ROLE_PRESETS, Roles
 from .herdr import Desk, HerdrError, Room
 from .screens import ChoiceScreen, ConfirmScreen, KeysScreen, TextScreen
-from .widgets import STATUS, DeskWidget, RoomWidget, look, short_path
+from .widgets import COLUMN_CHOICES, DESK_LINES, ICON_SETS, STATUS, DeskWidget, RoomWidget, look, short_path
 
 ROOM_WIDTH = 38
+SELF_NOTE = "이 앱(voffice)이 실행 중인 pane 이라 화면을 비춰 보여주지 않습니다."
 FILTERS = (("all", "전체"), ("agents", "에이전트만"), ("attention", "확인 필요"))
 RULER = re.compile(r"([─━═▔▁-])\1{30,}")
 
@@ -48,6 +49,9 @@ class OfficeApp(App):
         Binding("s", "start", "에이전트 시작"),
         Binding("h", "hire", "채용"),
         Binding("f", "filter", "필터"),
+        Binding("v", "lines", "줄 수"),
+        Binding("c", "columns", "열 수"),
+        Binding("e", "icons", "아이콘"),
         Binding("q", "quit", "종료"),
         Binding("escape", "floor", "사무실로", show=False),
         Binding("up", "move(0,-1)", show=False),
@@ -57,8 +61,12 @@ class OfficeApp(App):
     ]
 
     def __init__(self, backend, roles: Roles, own_pane: str | None = None, interval: float = 2.0,
-                 monitor: ShellMonitor | None = None) -> None:
+                 monitor: ShellMonitor | None = None, icons: str = "default", desk_lines: int = 3,
+                 floor_columns: int | None = None) -> None:
         super().__init__()
+        self.icons = icons  # 책상의 얼굴 모음 (widgets.ICON_SETS)
+        self.desk_lines = desk_lines  # 책상 하나의 줄 수 (widgets.DESK_LINES)
+        self.floor_columns = floor_columns  # 방의 열 수. None 이면 터미널 너비에 맞춘다
         self.monitor = monitor or ShellMonitor()
         self.backend = backend
         self.roles = roles
@@ -119,7 +127,7 @@ class OfficeApp(App):
         try:
             rooms = self.monitor.apply(self.backend.snapshot(), self.backend, skip=self.own_pane)
             if pane_id and any(d.pane_id == pane_id for r in rooms for d in r.desks):
-                output = self.backend.read(pane_id)
+                output = self._pane_output(pane_id)
         except HerdrError as exc:
             error = str(exc)
         finally:
@@ -207,8 +215,8 @@ class OfficeApp(App):
             return
         shown = [(r, [d for d in r.desks if self._visible(d)]) for r in self.rooms]
         shown = [(r, ds) for r, ds in shown if ds]
-        count = max(1, (floor.size.width - 2) // ROOM_WIDTH)
-        key = (count, tuple((r.workspace_id, r.label, self.room_number(r), tuple((d.pane_id, d.agent is None) for d in ds))
+        count = self.floor_columns or max(1, (floor.size.width - 2) // ROOM_WIDTH)
+        key = (count, self.desk_lines, tuple((r.workspace_id, r.label, self.room_number(r), tuple((d.pane_id, d.agent is None) for d in ds))
                             for r, ds in shown))
         if key == self._layout_key:
             for widget in floor.query(DeskWidget):
@@ -221,6 +229,8 @@ class OfficeApp(App):
 
         # 다른 tab 을 보는 동안에는 Textual 이 focus 를 비워 둔다. 그때 다시 그려도 책상에 돌려준다.
         had_focus = isinstance(self.screen_stack[0].focused, DeskWidget | None)
+        # 다시 그리면 Textual 이 focus 를 입력창으로 옮길 수 있으므로 그 전에 확인한다.
+        typing = self.screen_stack[0].focused is self.screen_stack[0].query_one("#command")
         first_time = not any(self.columns)
         offset = floor.scroll_y
         columns: list[list[RoomWidget]] = [[] for _ in range(count)]
@@ -232,7 +242,7 @@ class OfficeApp(App):
                        for d in desks]
             columns[index].append(RoomWidget(room, widgets, self.room_number(room)))
             desk_columns[index].extend(widgets)
-            heights[index] += 2 + sum(3 if d.agent or d.status in STATUS else 1 for d in desks)
+            heights[index] += 2 + sum(self.desk_lines if d.agent or d.status in STATUS else 1 for d in desks)
         self.columns = desk_columns
 
         with self.batch_update():
@@ -245,15 +255,20 @@ class OfficeApp(App):
 
         widgets = [w for column in desk_columns for w in column]
         target = next((w for w in widgets if w.desk.pane_id == self.selected), None)
-        typing = self.screen_stack[0].focused is self.screen_stack[0].query_one("#command")
         if target is None and widgets and not typing:
-            target = next((w for w in widgets if w.desk.status == "blocked"), widgets[0])
+            others = [w for w in widgets if w.desk.pane_id != self.own_pane]
+            target = next((w for w in others if w.desk.status == "blocked"), (others or widgets)[0])
             self.select(target.desk.pane_id)
         if target and (had_focus or first_time):
             target.focus(scroll_visible=first_time)
+        elif not widgets and not typing:
+            # 책상이 하나도 없을 때 입력창에 갇히면 f 나 q 가 글자로 입력된다.
+            self.screen_stack[0].set_focus(None)
         self._update_info()
 
     def animate_desks(self) -> None:
+        if not self.screen_stack:  # 종료하는 중
+            return
         for widget in self.screen_stack[0].query(DeskWidget):
             widget.tick()
 
@@ -275,10 +290,14 @@ class OfficeApp(App):
     @work(thread=True, group="read", exclusive=True)
     def _read(self, pane_id: str) -> None:
         try:
-            output = self.backend.read(pane_id)
+            output = self._pane_output(pane_id)
         except HerdrError as exc:
             output = f"화면을 읽을 수 없습니다: {exc}"
         self.call_from_thread(self._show_output, output, pane_id)
+
+    def _pane_output(self, pane_id: str) -> str:
+        # 자기 화면을 비추면 그 안에 또 자기 화면이 담겨, 갱신할 때마다 달라지며 계속 껌벅인다.
+        return SELF_NOTE if pane_id == self.own_pane else self.backend.read(pane_id)
 
     def _show_output(self, output: str, pane_id: str | None = None) -> None:
         if pane_id is not None and pane_id != self.selected:
@@ -340,12 +359,11 @@ class OfficeApp(App):
         self._broadcast = None
         self._input_target = None
         self.query_one("#command", Input).value = ""
-        if self.selected and self.find(self.selected):
-            self.focus_desk(self.selected)
+        widgets = list(self.query(DeskWidget))
+        if widgets:
+            next((w for w in widgets if w.desk.pane_id == self.selected), widgets[0]).focus()
         else:
-            widgets = list(self.query(DeskWidget))
-            if widgets:
-                widgets[0].focus()
+            self.set_focus(None)
         self._update_info()
 
     def action_next_attention(self) -> None:
@@ -358,6 +376,33 @@ class OfficeApp(App):
                     self.focus_desk(desk.pane_id)
                     return
         self.notify("확인이 필요한 자리가 없습니다")
+
+    async def action_lines(self) -> None:
+        """책상 줄 수를 3 → 2 → 1 순서로 바꾼다."""
+        self.desk_lines = DESK_LINES[DESK_LINES.index(self.desk_lines) - 1]
+        await self.render_office()
+        self.call_after_refresh(self._show_selected)
+        self.notify(f"책상 {self.desk_lines}줄", timeout=2)
+
+    async def action_columns(self) -> None:
+        """방의 열 수를 2 와 3 사이에서 바꾼다. 자동 배치 중이었다면 지금 보이는 열 수가 기준이다."""
+        two, three = COLUMN_CHOICES
+        self.floor_columns = three if (self.floor_columns or len(self.columns)) == two else two
+        await self.render_office()
+        self.call_after_refresh(self._show_selected)
+        self.notify(f"{self.floor_columns}열", timeout=2)
+
+    def action_icons(self) -> None:
+        """책상 아이콘 모음을 차례로 바꾼다."""
+        self.icons = ICON_SETS[(ICON_SETS.index(self.icons) + 1) % len(ICON_SETS)]
+        for widget in self.screen_stack[0].query(DeskWidget):
+            widget.refresh(layout=True)
+        self.notify(f"아이콘: {self.icons}", timeout=2)
+
+    def _show_selected(self) -> None:
+        for widget in self.screen_stack[0].query(DeskWidget):
+            if widget.desk.pane_id == self.selected:
+                widget.scroll_visible(animate=False)
 
     async def action_filter(self) -> None:
         self.filter_index = (self.filter_index + 1) % len(FILTERS)

@@ -59,5 +59,5 @@ def _office_pane(backend: HerdrBackend, snapshot: dict, tab: dict) -> bool:
     return any(is_office(p) for pane_id in _panes(snapshot, tab) for p in backend.processes(pane_id))
 
 
-def voffice_command(argv0: str) -> str:
-    return shlex.quote(os.path.abspath(argv0))
+def voffice_command(argv0: str, options: tuple[str, ...] = ()) -> str:
+    return shlex.join([os.path.abspath(argv0), *options])
