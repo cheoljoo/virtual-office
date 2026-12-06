@@ -128,7 +128,7 @@ class DeskWidget(Static, can_focus=True):
         icons = getattr(self.app, "icons", "default")
         face = face_of(desk.status, icons)
         dot = dot_color(desk.status, icons, desk.agent)
-        lines = getattr(self.app, "desk_lines", 3)
+        lines = getattr(self.app, "shown_lines", 3)
         empty = desk.agent is None and desk.status == "shell"
         if lines == 1:
             return self._one_line(face.strip(), color, dot, empty, width)

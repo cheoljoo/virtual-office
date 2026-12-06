@@ -21,15 +21,34 @@ from .herdr import Desk, HerdrError, Room
 from .screens import ChoiceScreen, ConfirmScreen, KeysScreen, TextScreen
 from .widgets import COLUMN_CHOICES, DESK_LINES, ICON_SETS, STATUS, DeskWidget, RoomWidget, look, short_path
 
-ROOM_WIDTH = 38
+ROOM_WIDTH = 38  # 읽을 수 있는 가장 좁은 방. 이보다 좁아지면 열을 줄인다
 SELF_NOTE = "이 앱(voffice)이 실행 중인 pane 이라 화면을 비춰 보여주지 않습니다."
 FILTERS = (("all", "전체"), ("agents", "에이전트만"), ("attention", "확인 필요"))
 RULER = re.compile(r"([─━═▔▁-])\1{30,}")
 
 
+def place_rooms(shown, count: int, lines: int) -> tuple[list[int], int]:
+    """방마다 놓을 열 번호와 가장 긴 열의 높이. 방은 차례대로 가장 낮은 열에 놓는다."""
+    heights = [0] * count
+    placed = []
+    for _, desks in shown:
+        index = heights.index(min(heights))
+        placed.append(index)
+        heights[index] += 2 + sum(lines if d.agent or d.status in STATUS else 1 for d in desks)
+    return placed, max(heights)
+
+
 def terminal_text(raw: str) -> Text:
     """pane 출력을 화면용 Text 로 바꾼다. 긴 가로줄은 줄여 좁은 패널에서 접히지 않게 한다."""
     return Text.from_ansi(RULER.sub(lambda m: m.group(1) * 30, raw.rstrip()))
+
+
+class Floor(VerticalScroll):
+    """사무실 평면도. 크기가 정해지거나 바뀐 뒤에 방을 다시 배치한다."""
+
+    def on_resize(self) -> None:
+        # App 의 resize 시점에는 아직 이전 크기라 --fit 이 옛 높이로 맞춰진다.
+        self.app.call_after_refresh(self.app.render_office)
 
 
 class OfficeApp(App):
@@ -51,6 +70,7 @@ class OfficeApp(App):
         Binding("f", "filter", "필터"),
         Binding("v", "lines", "줄 수"),
         Binding("c", "columns", "열 수"),
+        Binding("z", "fit", "맞춤"),
         Binding("e", "icons", "아이콘"),
         Binding("q", "quit", "종료"),
         Binding("escape", "floor", "사무실로", show=False),
@@ -62,11 +82,13 @@ class OfficeApp(App):
 
     def __init__(self, backend, roles: Roles, own_pane: str | None = None, interval: float = 2.0,
                  monitor: ShellMonitor | None = None, icons: str = "default", desk_lines: int = 3,
-                 floor_columns: int | None = None) -> None:
+                 floor_columns: int | None = None, fit: bool = False) -> None:
         super().__init__()
         self.icons = icons  # 책상의 얼굴 모음 (widgets.ICON_SETS)
         self.desk_lines = desk_lines  # 책상 하나의 줄 수 (widgets.DESK_LINES)
         self.floor_columns = floor_columns  # 방의 열 수. None 이면 터미널 너비에 맞춘다
+        self.fit = fit  # 스크롤 없이 한 화면에 담도록 열 수와 줄 수를 고른다
+        self.shown_lines = desk_lines  # 지금 그리고 있는 줄 수 (fit 이면 desk_lines 보다 작을 수 있다)
         self.monitor = monitor or ShellMonitor()
         self.backend = backend
         self.roles = roles
@@ -94,7 +116,7 @@ class OfficeApp(App):
     def compose(self) -> ComposeResult:
         yield Static(id="summary")
         with Horizontal(id="main"):
-            yield VerticalScroll(id="floor", can_focus=False)
+            yield Floor(id="floor", can_focus=False)
             with Vertical(id="side"):
                 yield Static(id="info")
                 with VerticalScroll(id="screen"):
@@ -110,9 +132,6 @@ class OfficeApp(App):
         self.set_interval(self.interval, self.poll)
         self.set_interval(0.3, self.animate_desks)
         self.poll()
-
-    def on_resize(self) -> None:
-        self.call_after_refresh(self.render_office)
 
     # ── 갱신 ────────────────────────────────────────────────
 
@@ -194,6 +213,8 @@ class OfficeApp(App):
                 text.append(f"  ● {name} {counts[key]}", style=color)
         text.append(f"  ▫ shell {shells}", style="dim")
         text.append(f"   [필터: {FILTERS[self.filter_index][1]}]")
+        if self.fit:
+            text.append(" [맞춤]")
         if self._error:
             text.append("  ⚠ 연결 오류", style="bold red")
         self.screen_stack[0].query_one("#summary", Static).update(text)
@@ -215,8 +236,14 @@ class OfficeApp(App):
             return
         shown = [(r, [d for d in r.desks if self._visible(d)]) for r in self.rooms]
         shown = [(r, ds) for r, ds in shown if ds]
-        count = self.floor_columns or max(1, (floor.size.width - 2) // ROOM_WIDTH)
-        key = (count, self.desk_lines, tuple((r.workspace_id, r.label, self.room_number(r), tuple((d.pane_id, d.agent is None) for d in ds))
+        # 스크롤 막대가 생기고 사라져도 답이 흔들리지 않게 바깥 크기로 잰다 (좌우 여백 2칸).
+        most = max(1, (floor.outer_size.width - 2) // ROOM_WIDTH)
+        count = min(self.floor_columns or most, most)  # 고른 열 수는 너비가 허용하는 만큼만
+        lines = self.desk_lines
+        if self.fit and floor.outer_size.height > 0:
+            count, lines = self._fit_layout(shown, most, floor.outer_size.height)
+        self.shown_lines = lines
+        key = (count, lines, tuple((r.workspace_id, r.label, self.room_number(r), tuple((d.pane_id, d.agent is None) for d in ds))
                             for r, ds in shown))
         if key == self._layout_key:
             for widget in floor.query(DeskWidget):
@@ -235,14 +262,12 @@ class OfficeApp(App):
         offset = floor.scroll_y
         columns: list[list[RoomWidget]] = [[] for _ in range(count)]
         desk_columns: list[list[DeskWidget]] = [[] for _ in range(count)]
-        heights = [0] * count
-        for room, desks in shown:
-            index = heights.index(min(heights))  # 가장 낮은 열에 다음 방을 놓는다
+        placed, _ = place_rooms(shown, count, lines)
+        for (room, desks), index in zip(shown, placed):
             widgets = [DeskWidget(d, self.roles.get(d), d.pane_id == self.own_pane, self._since.get(d.pane_id))
                        for d in desks]
             columns[index].append(RoomWidget(room, widgets, self.room_number(room)))
             desk_columns[index].extend(widgets)
-            heights[index] += 2 + sum(self.desk_lines if d.agent or d.status in STATUS else 1 for d in desks)
         self.columns = desk_columns
 
         with self.batch_update():
@@ -265,6 +290,15 @@ class OfficeApp(App):
             # 책상이 하나도 없을 때 입력창에 갇히면 f 나 q 가 글자로 입력된다.
             self.screen_stack[0].set_focus(None)
         self._update_info()
+
+    def _fit_layout(self, shown, most: int, height: int) -> tuple[int, int]:
+        """스크롤 없이 담기는 (열 수, 줄 수). 줄 수는 되도록 지키고, 열은 적을수록 글이 덜 잘린다."""
+        for lines in range(self.desk_lines, 0, -1):
+            for count in range(1, most + 1):
+                if place_rooms(shown, count, lines)[1] <= height:
+                    return count, lines
+        # 다 담을 수 없으면 가장 짧아지는 배치
+        return min(range(1, most + 1), key=lambda count: place_rooms(shown, count, 1)[1]), 1
 
     def animate_desks(self) -> None:
         if not self.screen_stack:  # 종료하는 중
@@ -382,15 +416,35 @@ class OfficeApp(App):
         self.desk_lines = DESK_LINES[DESK_LINES.index(self.desk_lines) - 1]
         await self.render_office()
         self.call_after_refresh(self._show_selected)
-        self.notify(f"책상 {self.desk_lines}줄", timeout=2)
+        note = f" (맞춤: 지금은 {self.shown_lines}줄)" if self.shown_lines != self.desk_lines else ""
+        self.notify(f"책상 {self.desk_lines}줄{note}", timeout=2)
+
+    async def action_fit(self) -> None:
+        """한 화면 맞춤을 켜고 끈다. 끄면 맞추기 전의 열 수와 줄 수로 돌아간다."""
+        self.fit = not self.fit
+        await self.render_office()
+        self._update_summary()
+        self.call_after_refresh(self._show_selected)
+        shape = ""
+        if self.fit:
+            floor = self.screen_stack[0].query_one("#floor", VerticalScroll)
+            shown = [(r, [d for d in r.desks if self._visible(d)]) for r in self.rooms]
+            over = place_rooms([(r, ds) for r, ds in shown if ds], len(self.columns), self.shown_lines)[1] > floor.outer_size.height
+            shape = f" ({len(self.columns)}열 {self.shown_lines}줄" + (", 다 담을 수 없어 스크롤" if over else "") + ")"
+        self.notify(f"한 화면 맞춤 {'켬' if self.fit else '끔'}{shape}", timeout=2)
 
     async def action_columns(self) -> None:
         """방의 열 수를 2 와 3 사이에서 바꾼다. 자동 배치 중이었다면 지금 보이는 열 수가 기준이다."""
         two, three = COLUMN_CHOICES
-        self.floor_columns = three if (self.floor_columns or len(self.columns)) == two else two
+        current = len(self.columns) if self.fit else self.floor_columns or len(self.columns)
+        self.floor_columns = three if current == two else two
+        note, self.fit = " (맞춤 끔)" if self.fit else "", False  # 열 수를 직접 고르면 맞춤은 끝난다
         await self.render_office()
+        if len(self.columns) < self.floor_columns:
+            note += f" — 너비가 좁아 {len(self.columns)}열로 표시"
+        self._update_summary()
         self.call_after_refresh(self._show_selected)
-        self.notify(f"{self.floor_columns}열", timeout=2)
+        self.notify(f"{self.floor_columns}열{note}", timeout=2)
 
     def action_icons(self) -> None:
         """책상 아이콘 모음을 차례로 바꾼다."""

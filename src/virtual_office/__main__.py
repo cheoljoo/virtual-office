@@ -41,7 +41,9 @@ def main() -> None:
     parser.add_argument("--status", type=int, choices=DESK_LINES, default=1,
                         help="책상 하나의 줄 수: 1 (기본), 2, 3")
     parser.add_argument("--column", type=columns, choices=(*COLUMN_CHOICES, "auto"), default=3,
-                        help="방의 열 수: 3 (기본), 2, auto (터미널 너비에 맞춤)")
+                        help="방의 열 수: 3 (기본), 2, auto (터미널 너비에 맞춤). 좁으면 열을 줄임")
+    parser.add_argument("--fit", action="store_true",
+                        help="스크롤 없이 한 화면에 담도록 열 수(필요하면 줄 수)를 자동 선택")
     parser.add_argument("--top", action="store_true",
                         help="맨 위 space 의 tab 1 에 voffice 를 띄우고 그리로 이동 (herdr 키 설정용)")
     parser.add_argument("--ensure-top", action="store_true",
@@ -52,6 +54,8 @@ def main() -> None:
         # 새로 띄우게 되면 같은 모양으로 띄운다.
         options = [f"--{name}={getattr(args, name)}" for name in ("icon", "status", "column")
                    if getattr(args, name) != parser.get_default(name)]
+        if args.fit:
+            options.append("--fit")
         go_home(focus=args.top, options=tuple(options))
         return
 
@@ -66,7 +70,8 @@ def main() -> None:
 
     OfficeApp(backend, roles, own_pane=own_pane, interval=max(args.interval, 0.5),
               monitor=ShellMonitor(quiet=max(args.quiet, 1.0)), icons=args.icon, desk_lines=args.status,
-              floor_columns=None if args.column == "auto" else args.column).run()
+              floor_columns=None if args.column == "auto" else args.column,
+              fit=args.fit).run()
 
 
 if __name__ == "__main__":

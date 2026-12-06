@@ -7,10 +7,12 @@ from virtual_office.config import Roles
 from virtual_office.demo import DemoBackend
 from virtual_office.herdr import Desk, HerdrBackend, Room, parse_snapshot, top_tab
 from virtual_office.screens import ConfirmScreen, KeysScreen
+import pytest
 from virtual_office.widgets import (EMOJI, KIND_COLORS, OTHER_COLOR, SPINNER, STATUS, DeskWidget, dot_color,
                                     face_of)
 
 SIZE = (160, 45)
+WIDE = (220, 45)  # 3열이 들어가는 너비
 
 
 def make(**kwargs):
@@ -335,7 +337,7 @@ async def test_v_key_cycles_desk_lines_and_keeps_selection():
 
 async def test_c_key_toggles_columns():
     _, app = make(floor_columns=3)
-    async with app.run_test(size=SIZE) as pilot:
+    async with app.run_test(size=WIDE) as pilot:
         await settle(app, pilot)
         assert len(app.columns) == 3
         app.focus_desk("w3:p1")
@@ -349,12 +351,12 @@ async def test_c_key_toggles_columns():
 
 async def test_c_key_starts_from_automatic_layout():
     _, app = make()
-    async with app.run_test(size=(80, 24)) as pilot:
+    async with app.run_test(size=WIDE) as pilot:
         await settle(app, pilot)
-        assert len(app.columns) == 1
+        assert len(app.columns) == 3
         await pilot.press("c")
         await settle(app, pilot)
-        assert len(app.columns) == 2
+        assert app.floor_columns == 2 and len(app.columns) == 2
 
 
 async def test_e_key_toggles_icons():
@@ -391,3 +393,45 @@ async def test_emoji_colors_the_small_dot_by_agent_kind():
     assert dot_color("idle", "emoji", "gemini") == OTHER_COLOR
     assert dot_color("done", "emoji") == STATUS["done"][1]  # 상태가 있는 shell
     assert cell_len(face_of("idle", "emoji")) == 5
+
+
+@pytest.mark.parametrize("height, columns, lines", [(45, 1, 3), (20, 2, 3), (14, 3, 3), (10, 3, 1)])
+async def test_fit_shows_everything_without_scrolling(height, columns, lines):
+    _, app = make(desk_lines=3, floor_columns=3, fit=True)  # 이 너비의 자동 상한은 2열
+    async with app.run_test(size=(220, height)) as pilot:
+        await settle(app, pilot)
+        floor = app.query_one("#floor")
+        assert (len(app.columns), app.shown_lines) == (columns, lines), floor.outer_size
+        assert floor.max_scroll_y == 0
+        assert {w.render().plain.count("\n") + 1 for w in app.query(DeskWidget) if w.desk.agent} == {lines}
+
+
+async def test_z_key_toggles_fit_and_c_ends_it():
+    _, app = make(desk_lines=3, floor_columns=3)
+    async with app.run_test(size=(220, 45)) as pilot:
+        await settle(app, pilot)
+        app.focus_desk("w3:p1")
+        await pilot.press("z")
+        await settle(app, pilot)
+        assert app.fit and len(app.columns) == 1
+        assert app.selected == "w3:p1" and isinstance(app.focused, DeskWidget)
+        await pilot.resize_terminal(220, 10)  # 낮아지면 다시 맞춘다
+        await settle(app, pilot)
+        assert (len(app.columns), app.shown_lines) == (3, 1)
+        await pilot.press("z")
+        await settle(app, pilot)
+        assert not app.fit and (len(app.columns), app.shown_lines, app.desk_lines) == (3, 3, 3)
+        await pilot.press("z")
+        await settle(app, pilot)
+        await pilot.press("c")
+        await settle(app, pilot)
+        assert not app.fit and app.shown_lines == 3 and len(app.columns) == 2
+
+
+@pytest.mark.parametrize("width, columns", [(220, 3), (160, 2), (104, 1)])
+async def test_narrow_terminal_reduces_columns(width, columns):
+    for fit in (False, True):
+        _, app = make(desk_lines=1, floor_columns=3, fit=fit)
+        async with app.run_test(size=(width, 8)) as pilot:  # 낮아서 맞춤은 열을 다 쓰고 싶어 한다
+            await settle(app, pilot)
+            assert len(app.columns) == columns

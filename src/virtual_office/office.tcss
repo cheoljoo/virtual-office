@@ -9,7 +9,7 @@
     border-title-style: bold;
     margin-right: 1;
 }
-.desk { height: auto; padding: 0 1; }
+.desk { height: auto; padding: 0 1; text-wrap: nowrap; text-overflow: clip; }
 .desk.-stalled { background: $warning 10%; }
 .desk.-blocked { background: $error 20%; }
 .desk.-selected { background: $accent 15%; }
