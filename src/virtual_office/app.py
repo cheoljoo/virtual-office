@@ -4,28 +4,39 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from collections import Counter
 from datetime import datetime
 
 from rich.text import Text
-from textual import work
+from textual import events, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
+from textual.geometry import Size
 from textual.widgets import Footer, Input, RichLog, Static
 
 from .activity import ShellMonitor
 from .config import ROLE_PRESETS, Roles
 from .herdr import Desk, HerdrError, Room
 from .screens import ChoiceScreen, ConfirmScreen, KeysScreen, TextScreen
-from .widgets import COLUMN_CHOICES, DESK_LINES, ICON_SETS, STATUS, DeskWidget, RoomWidget, look, short_path
+from .widgets import COLUMN_CHOICES, DESK_LINES, EMOJI, ICON_SETS, KIND_COLORS, STATUS, DeskWidget, RoomWidget, look, short_path
 
+EDGES = ("next", "stop")  # 화살표가 화면 끝에 닿았을 때: 다음 번호 project 로 / 멈춤
 ORDERS = ("vertical", "horizontal")  # 방 나열: 세로 순(기본) / 가로 순
 ROOM_WIDTH = 38  # 읽을 수 있는 가장 좁은 방. 이보다 좁아지면 열을 줄인다
 SELF_NOTE = "이 앱(voffice)이 실행 중인 pane 이라 화면을 비춰 보여주지 않습니다."
 FILTERS = (("all", "전체"), ("agents", "에이전트만"), ("attention", "확인 필요"))
 RULER = re.compile(r"([─━═▔▁-])\1{30,}")
+
+
+def terminal_size() -> tuple[int, int] | None:
+    """터미널(pty)의 실제 크기. 터미널이 아니면 None."""
+    try:
+        return tuple(os.get_terminal_size(sys.__stdout__.fileno()))
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 def room_heights(shown, lines: int) -> list[int]:
@@ -111,6 +122,7 @@ class OfficeApp(App):
         Binding("c", "columns", "열 수"),
         Binding("z", "fit", "맞춤"),
         Binding("o", "order", "나열 순서"),
+        Binding("w", "edge", "끝에서 이동"),
         Binding("e", "icons", "아이콘"),
         Binding("q", "quit", "종료"),
         Binding("escape", "floor", "사무실로", show=False),
@@ -122,11 +134,14 @@ class OfficeApp(App):
 
     def __init__(self, backend, roles: Roles, own_pane: str | None = None, interval: float = 2.0,
                  monitor: ShellMonitor | None = None, icons: str = "default", desk_lines: int = 3,
-                 floor_columns: int | None = None, fit: bool = False, order: str = "vertical") -> None:
+                 floor_columns: int | None = None, fit: bool = False, order: str = "vertical",
+                 edge: str = "next") -> None:
         super().__init__()
         self.icons = icons  # 책상의 얼굴 모음 (widgets.ICON_SETS)
         self.desk_lines = desk_lines  # 책상 하나의 줄 수 (widgets.DESK_LINES)
         self.floor_columns = floor_columns  # 방의 열 수. None 이면 터미널 너비에 맞춘다
+        self.edge = edge  # 화살표가 끝에 닿았을 때의 동작 (EDGES)
+        self._laid_out_size: Size | None = None  # 마지막으로 방을 배치할 때의 평면도 크기
         self.order = order  # 방을 놓는 순서 (ORDERS)
         self.fit = fit  # 스크롤 없이 한 화면에 담도록 열 수와 줄 수를 고른다
         self.shown_lines = desk_lines  # 지금 그리고 있는 줄 수 (fit 이면 desk_lines 보다 작을 수 있다)
@@ -247,12 +262,20 @@ class OfficeApp(App):
     def _update_summary(self) -> None:
         counts = Counter(d.status for d in self.desks())
         shells = sum(d.agent is None for d in self.desks())
+        emoji = self.icons == "emoji"
         text = Text(" 🏢 Virtual Office ", style="bold")
         text.append(f" 방 {len(self.rooms)} ", style="dim")
         for key, (name, color, *_) in STATUS.items():
-            if counts[key] or key not in ("unknown", "stalled", "watching"):
+            # 그림 문자일 때는 앞의 그림이 무슨 뜻인지 보이도록 모든 상태를 그림과 함께 늘어놓는다.
+            if emoji:
+                text.append(f"  {EMOJI[key]} {name} {counts[key]}", style=color if counts[key] else "dim")
+            elif counts[key] or key not in ("unknown", "stalled", "watching"):
                 text.append(f"  ● {name} {counts[key]}", style=color)
-        text.append(f"  ▫ shell {shells}", style="dim")
+        text.append(f"  {EMOJI['shell']} 빈 shell {shells}" if emoji else f"  ▫ shell {shells}", style="dim")
+        if emoji and self.size.width >= 150:  # 이름 앞 점의 색은 에이전트 종류
+            text.append("  ")
+            for kind, color in KIND_COLORS.items():
+                text.append(f"●{kind} ", style=color)
         text.append(f"   [필터: {FILTERS[self.filter_index][1]}]")
         if self.fit:
             text.append(" [맞춤]")
@@ -279,6 +302,7 @@ class OfficeApp(App):
         shown = [(r, ds) for r, ds in shown if ds]
         # 스크롤 막대가 생기고 사라져도 답이 흔들리지 않게 바깥 크기로 잰다 (좌우 여백 2칸).
         most = max(1, (floor.outer_size.width - 2) // ROOM_WIDTH)
+        self._laid_out_size = floor.outer_size
         count = min(self.floor_columns or most, most)  # 고른 열 수는 너비가 허용하는 만큼만
         lines = self.desk_lines
         if self.fit and floor.outer_size.height > 0:
@@ -341,9 +365,39 @@ class OfficeApp(App):
         # 다 담을 수 없으면 가장 짧아지는 배치
         return min(range(1, most + 1), key=lambda count: place_rooms(shown, count, 1, self.order)[1]), 1
 
+    def check_terminal_size(self) -> None:
+        """실제 터미널 크기와 앱이 아는 크기가 다르면 바로잡는다.
+
+        herdr 는 크기 변화를 SIGWINCH 가 아니라 터미널 안의 알림(in-band resize)으로만 알리는데,
+        다른 tab 에 가려져 있다가 보이는 순간에는 그 알림이 키 입력이 있어야 도착하곤 한다.
+        그러면 이전 크기로 그려진 채 남아 있으므로 pty 의 크기를 직접 읽어 확인한다.
+        """
+        actual = terminal_size()
+        if actual and actual != tuple(self.size):
+            size = Size(*actual)
+            self.post_message(events.Resize(size, size))
+
+    def on_app_focus(self) -> None:
+        # 다른 tab 에서 돌아오면 크기가 맞는지 보고, 배치와 화면을 처음부터 다시 만든다.
+        self.check_terminal_size()
+        self._layout_key = None
+        self.call_after_refresh(self.render_office)
+        self.screen.refresh(layout=True)
+
+    def _check_layout_size(self) -> None:
+        """평면도 크기가 배치할 때와 달라졌는데 크기 알림을 놓쳤다면 다시 배치한다."""
+        try:
+            floor = self.screen_stack[0].query_one("#floor")
+        except (NoMatches, IndexError):
+            return
+        if self._laid_out_size is not None and floor.outer_size != self._laid_out_size and floor.outer_size.width:
+            self.call_after_refresh(self.render_office)
+
     def animate_desks(self) -> None:
         if not self.screen_stack:  # 종료하는 중
             return
+        self.check_terminal_size()
+        self._check_layout_size()
         for widget in self.screen_stack[0].query(DeskWidget):
             widget.tick()
 
@@ -419,10 +473,31 @@ class OfficeApp(App):
             index = column.index(focused) + dy
             if 0 <= index < len(column):
                 column[index].focus()
+            else:
+                self._beyond_edge(dy > 0)
         else:
             x += dx
             if 0 <= x < len(self.columns) and self.columns[x]:
                 min(self.columns[x], key=lambda w: abs(w.region.y - focused.region.y)).focus()
+            elif not 0 <= x < len(self.columns):
+                self._beyond_edge(dx > 0)
+
+    def _beyond_edge(self, forward: bool) -> None:
+        """끝에 닿았을 때 설정에 따라 다음(또는 이전) 번호의 project 로 간다. 맨 끝 project 에서는 멈춘다."""
+        current = self.find(self.selected)
+        if self.edge != "next" or current is None:
+            return
+        rooms = sorted((r for r in self.rooms if any(self._visible(d) for d in r.desks)), key=self.room_number)
+        ids = [r.workspace_id for r in rooms]
+        if current.workspace_id in ids:
+            target = ids.index(current.workspace_id) + (1 if forward else -1)
+            if 0 <= target < len(rooms):
+                self.focus_room(rooms[target])
+
+    def action_edge(self) -> None:
+        """화면 끝에서 방향키를 누르면 다음 번호의 project 로 갈지, 멈출지 바꾼다."""
+        self.edge = EDGES[(EDGES.index(self.edge) + 1) % len(EDGES)]
+        self.notify("끝에서: " + ("다음 번호의 project 로 이동" if self.edge == "next" else "멈춤"), timeout=2)
 
     def focus_desk(self, pane_id: str) -> None:
         for widget in self.query(DeskWidget):
@@ -499,6 +574,7 @@ class OfficeApp(App):
         self.icons = ICON_SETS[(ICON_SETS.index(self.icons) + 1) % len(ICON_SETS)]
         for widget in self.screen_stack[0].query(DeskWidget):
             widget.refresh(layout=True)
+        self._update_summary()  # 맨 위 줄의 범례도 아이콘에 맞춘다
         self.notify(f"아이콘: {self.icons}", timeout=2)
 
     def _show_selected(self) -> None:

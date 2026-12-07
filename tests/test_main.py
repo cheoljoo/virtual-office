@@ -24,7 +24,7 @@ def test_look_options(monkeypatch, argv, expected):
     monkeypatch.setattr(sys, "argv", ["voffice", "--demo", *argv])
     cli.main()
     assert (seen["icons"], seen["desk_lines"], seen["floor_columns"]) == expected
-    assert seen["fit"] is False and seen["order"] == "vertical"
+    assert seen["fit"] is False and seen["order"] == "vertical" and seen["edge"] == "next"
 
 
 @pytest.mark.parametrize("argv, options", [
@@ -33,6 +33,7 @@ def test_look_options(monkeypatch, argv, expected):
     (["--icon=default", "--status=2", "--column=auto"], ("--icon=default", "--status=2", "--column=auto")),
     (["--fit"], ("--fit",)),
     (["--order=horizontal"], ("--order=horizontal",)),
+    (["--edge=stop"], ("--edge=stop",)),
 ])
 def test_top_passes_only_changed_options(monkeypatch, argv, options):
     seen = []

@@ -490,3 +490,78 @@ async def test_default_order_is_vertical_and_o_key_toggles():
         await pilot.press("o")
         await settle(app, pilot)
         assert app.order == "vertical"
+
+
+async def test_follows_the_real_terminal_size_when_the_resize_report_never_comes(monkeypatch):
+    from virtual_office import app as appmod
+    _, app = make()
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(app, pilot)
+        monkeypatch.setattr(appmod, "terminal_size", lambda: (100, 30))  # pty 는 줄었지만 알림이 오지 않은 상태
+        await pilot.pause(0.8)
+        assert tuple(app.size) == (100, 30)
+        assert app.query_one("#floor").outer_size.width < 100
+
+
+async def test_arrow_at_the_edge_goes_to_the_next_project_or_stops():
+    # 열 2개: [w1] [w2 w3]. 책상 1줄.
+    _, app = make(floor_columns=2, desk_lines=1)
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(app, pilot)
+        assert app.edge == "next"
+        app.focus_desk("w1:p3")
+        await pilot.press("down")  # 첫 열의 맨 아래
+        await pilot.pause()
+        assert app.selected == "w2:p1"
+        await pilot.press("up")  # 둘째 열의 맨 위
+        await pilot.pause()
+        assert app.selected == "w1:p1"
+        await pilot.press("left")  # 맨 왼쪽: 앞 project 가 없으니 멈춘다
+        await pilot.pause()
+        assert app.selected == "w1:p1"
+        app.focus_desk("w2:p1")
+        await pilot.press("right")  # 맨 오른쪽 열의 끝: 오른쪽은 다음 번호
+        await pilot.pause()
+        assert app.selected == "w3:p1"
+        app.focus_desk("w3:p2")
+        await pilot.press("down", "right")  # 마지막 project 의 끝: 더 갈 곳이 없다
+        await pilot.pause()
+        assert app.selected == "w3:p2"
+
+        await pilot.press("w")
+        assert app.edge == "stop"
+        app.focus_desk("w1:p3")
+        await pilot.press("down")
+        await pilot.pause()
+        assert app.selected == "w1:p3"
+
+
+async def test_rebuilds_when_the_floor_size_changed_without_a_resize_report():
+    _, app = make(floor_columns=3)
+    async with app.run_test(size=WIDE) as pilot:
+        await settle(app, pilot)
+        assert len(app.columns) == 3
+        app._laid_out_size = app.query_one("#floor").outer_size.__class__(10, 10)  # 배치 때의 크기가 옛것인 상태
+        app._layout_key = None
+        await pilot.pause(0.8)
+        assert len(app.columns) == 3 and app._laid_out_size == app.query_one("#floor").outer_size
+
+
+async def test_summary_explains_the_emoji_only_in_emoji_mode():
+    for icons, wide in (("emoji", (200, 30)), ("default", (200, 30))):
+        _, app = make(icons=icons)
+        async with app.run_test(size=wide) as pilot:
+            await settle(app, pilot)
+            summary = str(app.query_one("#summary").render())
+            shown = [e for e in EMOJI.values() if e in summary]
+            if icons == "emoji":
+                assert len(shown) == len(EMOJI)  # 모든 상태의 그림이 이름과 함께 나온다
+                assert "🔨 작업 중" in summary and "💤 빈 shell" in summary and "●claude" in summary
+            else:
+                assert shown == []
+    _, app = make(icons="default")
+    async with app.run_test(size=(200, 30)) as pilot:
+        await settle(app, pilot)
+        await pilot.press("e")
+        await pilot.pause()
+        assert "🔨 작업 중" in str(app.query_one("#summary").render())
