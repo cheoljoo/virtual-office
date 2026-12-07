@@ -105,6 +105,9 @@ class DeskWidget(Static, can_focus=True):
     def _apply_classes(self) -> None:
         for name in (*STATUS, "shell"):
             self.set_class(self.desk.status == name, f"-{name}")
+        # herdr 에서 그 project 가 지금 보여주는 tab 과, 그 안에서 입력이 향하는 pane
+        self.set_class(self.desk.current_tab, "-open")
+        self.set_class(self.desk.current_pane, "-current")
 
     def set_desk(self, desk: Desk, role: str, since: datetime | None = None) -> None:
         if desk != self.desk or role != self.role or since != self.since:

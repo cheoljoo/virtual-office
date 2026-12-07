@@ -3,7 +3,7 @@ import os
 import sys
 
 from .activity import QUIET_SECONDS, ShellMonitor
-from .app import OfficeApp
+from .app import ORDERS, OfficeApp
 from .config import Roles
 from .demo import DemoBackend
 from .herdr import HerdrBackend, HerdrError
@@ -42,6 +42,8 @@ def main() -> None:
                         help="책상 하나의 줄 수: 1 (기본), 2, 3")
     parser.add_argument("--column", type=columns, choices=(*COLUMN_CHOICES, "auto"), default=3,
                         help="방의 열 수: 3 (기본), 2, auto (터미널 너비에 맞춤). 좁으면 열을 줄임")
+    parser.add_argument("--order", choices=ORDERS, default="vertical",
+                        help="project 나열 순서: vertical (세로 순, 기본) 또는 horizontal (가로 순)")
     parser.add_argument("--fit", action="store_true",
                         help="스크롤 없이 한 화면에 담도록 열 수(필요하면 줄 수)를 자동 선택")
     parser.add_argument("--top", action="store_true",
@@ -52,7 +54,7 @@ def main() -> None:
 
     if args.top or args.ensure_top:
         # 새로 띄우게 되면 같은 모양으로 띄운다.
-        options = [f"--{name}={getattr(args, name)}" for name in ("icon", "status", "column")
+        options = [f"--{name}={getattr(args, name)}" for name in ("icon", "status", "column", "order")
                    if getattr(args, name) != parser.get_default(name)]
         if args.fit:
             options.append("--fit")
@@ -71,7 +73,7 @@ def main() -> None:
     OfficeApp(backend, roles, own_pane=own_pane, interval=max(args.interval, 0.5),
               monitor=ShellMonitor(quiet=max(args.quiet, 1.0)), icons=args.icon, desk_lines=args.status,
               floor_columns=None if args.column == "auto" else args.column,
-              fit=args.fit).run()
+              fit=args.fit, order=args.order).run()
 
 
 if __name__ == "__main__":

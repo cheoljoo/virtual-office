@@ -7,8 +7,10 @@ from dataclasses import replace
 from .herdr import AGENT_KINDS, Desk, HerdrError, Room
 
 
-def _desk(ws: str, n: int, cwd: str, agent: str | None = None, status: str = "shell", title: str = "") -> Desk:
-    return Desk(f"{ws}:p{n}", f"{ws}:t{n}", ws, cwd, agent, status, title)
+def _desk(ws: str, n: int, cwd: str, agent: str | None = None, status: str = "shell", title: str = "",
+          current: bool = False) -> Desk:
+    # 데모에서는 pane 마다 tab 이 하나씩이므로 열려 있는 tab 은 곧 입력이 향하는 pane 이다.
+    return Desk(f"{ws}:p{n}", f"{ws}:t{n}", ws, cwd, agent, status, title, current_tab=current, current_pane=current)
 
 
 class DemoBackend:
@@ -20,15 +22,15 @@ class DemoBackend:
         self.rooms = [
             Room("w1", "web-shop", (
                 _desk("w1", 1, "~/web-shop", "claude", "working", "결제 API 구현"),
-                _desk("w1", 2, "~/web-shop", "codex", "blocked", "테스트 실행 승인 대기"),
+                _desk("w1", 2, "~/web-shop", "codex", "blocked", "테스트 실행 승인 대기", current=True),
                 _desk("w1", 3, "~/web-shop"),
             )),
             Room("w2", "data-pipeline", (
                 _desk("w2", 1, "~/data-pipeline", "agy", "done", "수집기 리팩터링"),
-                _desk("w2", 2, "~/data-pipeline", "copilot", "idle", "리뷰 대기"),
+                _desk("w2", 2, "~/data-pipeline", "copilot", "idle", "리뷰 대기", current=True),
             )),
             Room("w3", "docs", (
-                _desk("w3", 1, "~/docs", "claude", "idle", "README 정리"),
+                _desk("w3", 1, "~/docs", "claude", "idle", "README 정리", current=True),
                 _desk("w3", 2, "~/docs"),
             )),
         ]

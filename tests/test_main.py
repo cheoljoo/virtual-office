@@ -24,7 +24,7 @@ def test_look_options(monkeypatch, argv, expected):
     monkeypatch.setattr(sys, "argv", ["voffice", "--demo", *argv])
     cli.main()
     assert (seen["icons"], seen["desk_lines"], seen["floor_columns"]) == expected
-    assert seen["fit"] is False
+    assert seen["fit"] is False and seen["order"] == "vertical"
 
 
 @pytest.mark.parametrize("argv, options", [
@@ -32,6 +32,7 @@ def test_look_options(monkeypatch, argv, expected):
     (["--icon=emoji", "--status=1", "--column=3"], ()),  # 기본값은 넘기지 않는다
     (["--icon=default", "--status=2", "--column=auto"], ("--icon=default", "--status=2", "--column=auto")),
     (["--fit"], ("--fit",)),
+    (["--order=horizontal"], ("--order=horizontal",)),
 ])
 def test_top_passes_only_changed_options(monkeypatch, argv, options):
     seen = []

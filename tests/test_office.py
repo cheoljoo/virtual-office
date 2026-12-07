@@ -435,3 +435,58 @@ async def test_narrow_terminal_reduces_columns(width, columns):
         async with app.run_test(size=(width, 8)) as pilot:  # 낮아서 맞춤은 열을 다 쓰고 싶어 한다
             await settle(app, pilot)
             assert len(app.columns) == columns
+
+
+def test_snapshot_marks_open_tab_and_focused_pane_of_each_project():
+    rooms = parse_snapshot({
+        "workspaces": [{"workspace_id": "a", "number": 1, "active_tab_id": "a:t2"},
+                       {"workspace_id": "b", "number": 2, "active_tab_id": "b:t1"}],
+        "panes": [{"pane_id": "a:p1", "tab_id": "a:t1", "workspace_id": "a"},
+                  {"pane_id": "a:p2", "tab_id": "a:t2", "workspace_id": "a"},
+                  {"pane_id": "a:p3", "tab_id": "a:t2", "workspace_id": "a"},
+                  {"pane_id": "b:p1", "tab_id": "b:t1", "workspace_id": "b"}],
+        "layouts": [{"tab_id": "a:t1", "focused_pane_id": "a:p1"}, {"tab_id": "a:t2", "focused_pane_id": "a:p3"},
+                    {"tab_id": "b:t1", "focused_pane_id": "b:p1"}],
+    })
+    marks = {d.pane_id: (d.current_tab, d.current_pane) for r in rooms for d in r.desks}
+    assert marks == {"a:p1": (False, False), "a:p2": (True, False), "a:p3": (True, True), "b:p1": (True, True)}
+
+
+async def test_open_tab_and_current_pane_get_background_classes():
+    _, app = make()
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(app, pilot)
+        marks = {w.desk.pane_id: (w.has_class("-open"), w.has_class("-current")) for w in app.query(DeskWidget)}
+        assert marks["w1:p2"] == (True, True) and marks["w1:p1"] == (False, False)
+        assert sum(open_ for open_, _ in marks.values()) == 3  # project 마다 하나
+
+
+def _rooms(*sizes):
+    from virtual_office.herdr import Desk, Room
+    return [(Room(f"w{i}", f"r{i}", ()), [Desk(f"w{i}:p{n}", "t", f"w{i}", "/", "claude", "idle") for n in range(size)])
+            for i, size in enumerate(sizes)]
+
+
+def test_vertical_order_fills_a_column_before_the_next_one():
+    from virtual_office.app import place_rooms
+    shown = _rooms(2, 2, 2, 2, 2, 2, 2)  # 방 7개, 열 3개
+    placed, _ = place_rooms(shown, 3, 1, "vertical")
+    assert placed == sorted(placed) and set(placed) == {0, 1, 2}  # 번호 순서가 열을 따라 이어진다
+    assert place_rooms(_rooms(1, 1, 1, 1), 3, 1, "vertical")[0] == [0, 0, 1, 2]  # 빈 열이 없다
+    assert place_rooms(shown, 3, 1, "horizontal")[0] == [0, 1, 2, 0, 1, 2, 0]
+
+
+async def test_default_order_is_vertical_and_o_key_toggles():
+    _, app = make(floor_columns=2, desk_lines=1)
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(app, pilot)
+        ids = lambda: [[w.desk.workspace_id for w in column] for column in app.columns]  # noqa: E731
+        assert ids() == [["w1"] * 3, ["w2"] * 2 + ["w3"] * 2]  # 번호 순서가 열을 따라 이어진다
+        app.focus_desk("w3:p1")
+        await pilot.press("o")
+        await settle(app, pilot)
+        assert app.order == "horizontal"
+        assert app.selected == "w3:p1" and isinstance(app.focused, DeskWidget)
+        await pilot.press("o")
+        await settle(app, pilot)
+        assert app.order == "vertical"

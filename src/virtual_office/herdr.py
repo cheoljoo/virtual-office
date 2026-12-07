@@ -32,6 +32,8 @@ class Desk:
     detail: str = ""  # shell 책상의 상태 설명
     scrollback: int = 0  # 화면 위로 밀려난 줄 수. 같은 내용이 반복 출력되는 것도 알 수 있다
     viewed: bool = False  # herdr 에서 지금 선택된 tab 에 있어 사용자에게 보이는 pane
+    current_tab: bool = False  # 그 project(space)에서 지금 열려 있는 tab 의 pane
+    current_pane: bool = False  # 그중에서도 입력이 향하는 pane
 
 
 @dataclass(frozen=True)
@@ -46,8 +48,11 @@ class Room:
 
 def parse_snapshot(snapshot: dict) -> list[Room]:
     desks: dict[str, list[Desk]] = {}
+    open_tabs = {w["workspace_id"]: w.get("active_tab_id") for w in snapshot.get("workspaces", [])}
+    focused = {layout["tab_id"]: layout.get("focused_pane_id") for layout in snapshot.get("layouts", [])}
     for pane in snapshot.get("panes", []):
         agent = pane.get("agent")
+        current_tab = pane["tab_id"] == open_tabs.get(pane["workspace_id"])
         desks.setdefault(pane["workspace_id"], []).append(
             Desk(
                 pane_id=pane["pane_id"],
@@ -59,6 +64,8 @@ def parse_snapshot(snapshot: dict) -> list[Room]:
                 title=pane.get("terminal_title_stripped") or pane.get("label") or "",
                 scrollback=(pane.get("scroll") or {}).get("max_offset_from_bottom", 0),
                 viewed=pane["tab_id"] == snapshot.get("focused_tab_id"),
+                current_tab=current_tab,
+                current_pane=current_tab and pane["pane_id"] == focused.get(pane["tab_id"]),
             )
         )
     workspaces = sorted(snapshot.get("workspaces", []), key=lambda w: w.get("number", 0))

@@ -21,20 +21,59 @@ from .herdr import Desk, HerdrError, Room
 from .screens import ChoiceScreen, ConfirmScreen, KeysScreen, TextScreen
 from .widgets import COLUMN_CHOICES, DESK_LINES, ICON_SETS, STATUS, DeskWidget, RoomWidget, look, short_path
 
+ORDERS = ("vertical", "horizontal")  # 방 나열: 세로 순(기본) / 가로 순
 ROOM_WIDTH = 38  # 읽을 수 있는 가장 좁은 방. 이보다 좁아지면 열을 줄인다
 SELF_NOTE = "이 앱(voffice)이 실행 중인 pane 이라 화면을 비춰 보여주지 않습니다."
 FILTERS = (("all", "전체"), ("agents", "에이전트만"), ("attention", "확인 필요"))
 RULER = re.compile(r"([─━═▔▁-])\1{30,}")
 
 
-def place_rooms(shown, count: int, lines: int) -> tuple[list[int], int]:
-    """방마다 놓을 열 번호와 가장 긴 열의 높이. 방은 차례대로 가장 낮은 열에 놓는다."""
+def room_heights(shown, lines: int) -> list[int]:
+    return [2 + sum(lines if d.agent or d.status in STATUS else 1 for d in desks) for _, desks in shown]
+
+
+def place_rooms(shown, count: int, lines: int, order: str = "vertical") -> tuple[list[int], int]:
+    """방마다 놓을 열 번호와 가장 긴 열의 높이.
+
+    horizontal: 방을 차례대로 가장 낮은 열에 놓는다 (1, 2, 3 번이 가로로 놓인다).
+    vertical: 방의 순서를 지킨 채 위에서 아래로 채우고 다음 열로 넘어간다.
+    """
+    sizes = room_heights(shown, lines)
+    if not sizes:
+        return [], 0
+    if order == "horizontal":
+        heights = [0] * count
+        placed = []
+        for size in sizes:
+            index = heights.index(min(heights))
+            placed.append(index)
+            heights[index] += size
+        return placed, max(heights)
+
+    def split(limit: int) -> list[int] | None:
+        placed, column, filled = [], 0, 0
+        for position, size in enumerate(sizes):
+            left = len(sizes) - position  # 이 방을 포함해 남은 방
+            # 남은 방이 남은 열 수와 같아지면 열마다 하나씩 놓아 빈 열이 생기지 않게 한다.
+            if filled and (filled + size > limit or left <= count - column - 1):
+                column, filled = column + 1, 0
+            if column >= count:
+                return None
+            placed.append(column)
+            filled += size
+        return placed
+
+    low, high = max(sizes), sum(sizes)
+    while low < high:  # 가장 긴 열이 가장 짧아지는 높이
+        middle = (low + high) // 2
+        if split(middle) is None:
+            low = middle + 1
+        else:
+            high = middle
+    placed = split(low)
     heights = [0] * count
-    placed = []
-    for _, desks in shown:
-        index = heights.index(min(heights))
-        placed.append(index)
-        heights[index] += 2 + sum(lines if d.agent or d.status in STATUS else 1 for d in desks)
+    for index, size in zip(placed, sizes):
+        heights[index] += size
     return placed, max(heights)
 
 
@@ -71,6 +110,7 @@ class OfficeApp(App):
         Binding("v", "lines", "줄 수"),
         Binding("c", "columns", "열 수"),
         Binding("z", "fit", "맞춤"),
+        Binding("o", "order", "나열 순서"),
         Binding("e", "icons", "아이콘"),
         Binding("q", "quit", "종료"),
         Binding("escape", "floor", "사무실로", show=False),
@@ -82,11 +122,12 @@ class OfficeApp(App):
 
     def __init__(self, backend, roles: Roles, own_pane: str | None = None, interval: float = 2.0,
                  monitor: ShellMonitor | None = None, icons: str = "default", desk_lines: int = 3,
-                 floor_columns: int | None = None, fit: bool = False) -> None:
+                 floor_columns: int | None = None, fit: bool = False, order: str = "vertical") -> None:
         super().__init__()
         self.icons = icons  # 책상의 얼굴 모음 (widgets.ICON_SETS)
         self.desk_lines = desk_lines  # 책상 하나의 줄 수 (widgets.DESK_LINES)
         self.floor_columns = floor_columns  # 방의 열 수. None 이면 터미널 너비에 맞춘다
+        self.order = order  # 방을 놓는 순서 (ORDERS)
         self.fit = fit  # 스크롤 없이 한 화면에 담도록 열 수와 줄 수를 고른다
         self.shown_lines = desk_lines  # 지금 그리고 있는 줄 수 (fit 이면 desk_lines 보다 작을 수 있다)
         self.monitor = monitor or ShellMonitor()
@@ -243,7 +284,7 @@ class OfficeApp(App):
         if self.fit and floor.outer_size.height > 0:
             count, lines = self._fit_layout(shown, most, floor.outer_size.height)
         self.shown_lines = lines
-        key = (count, lines, tuple((r.workspace_id, r.label, self.room_number(r), tuple((d.pane_id, d.agent is None) for d in ds))
+        key = (count, lines, self.order, tuple((r.workspace_id, r.label, self.room_number(r), tuple((d.pane_id, d.agent is None) for d in ds))
                             for r, ds in shown))
         if key == self._layout_key:
             for widget in floor.query(DeskWidget):
@@ -262,7 +303,7 @@ class OfficeApp(App):
         offset = floor.scroll_y
         columns: list[list[RoomWidget]] = [[] for _ in range(count)]
         desk_columns: list[list[DeskWidget]] = [[] for _ in range(count)]
-        placed, _ = place_rooms(shown, count, lines)
+        placed, _ = place_rooms(shown, count, lines, self.order)
         for (room, desks), index in zip(shown, placed):
             widgets = [DeskWidget(d, self.roles.get(d), d.pane_id == self.own_pane, self._since.get(d.pane_id))
                        for d in desks]
@@ -295,10 +336,10 @@ class OfficeApp(App):
         """스크롤 없이 담기는 (열 수, 줄 수). 줄 수는 되도록 지키고, 열은 적을수록 글이 덜 잘린다."""
         for lines in range(self.desk_lines, 0, -1):
             for count in range(1, most + 1):
-                if place_rooms(shown, count, lines)[1] <= height:
+                if place_rooms(shown, count, lines, self.order)[1] <= height:
                     return count, lines
         # 다 담을 수 없으면 가장 짧아지는 배치
-        return min(range(1, most + 1), key=lambda count: place_rooms(shown, count, 1)[1]), 1
+        return min(range(1, most + 1), key=lambda count: place_rooms(shown, count, 1, self.order)[1]), 1
 
     def animate_desks(self) -> None:
         if not self.screen_stack:  # 종료하는 중
@@ -419,6 +460,13 @@ class OfficeApp(App):
         note = f" (맞춤: 지금은 {self.shown_lines}줄)" if self.shown_lines != self.desk_lines else ""
         self.notify(f"책상 {self.desk_lines}줄{note}", timeout=2)
 
+    async def action_order(self) -> None:
+        """방을 세로 순(위에서 아래로, 다음 열로)과 가로 순(왼쪽에서 오른쪽으로) 사이에서 바꾼다."""
+        self.order = ORDERS[(ORDERS.index(self.order) + 1) % len(ORDERS)]
+        await self.render_office()
+        self.call_after_refresh(self._show_selected)
+        self.notify(f"나열: {'세로' if self.order == 'vertical' else '가로'} 순", timeout=2)
+
     async def action_fit(self) -> None:
         """한 화면 맞춤을 켜고 끈다. 끄면 맞추기 전의 열 수와 줄 수로 돌아간다."""
         self.fit = not self.fit
@@ -429,7 +477,7 @@ class OfficeApp(App):
         if self.fit:
             floor = self.screen_stack[0].query_one("#floor", VerticalScroll)
             shown = [(r, [d for d in r.desks if self._visible(d)]) for r in self.rooms]
-            over = place_rooms([(r, ds) for r, ds in shown if ds], len(self.columns), self.shown_lines)[1] > floor.outer_size.height
+            over = place_rooms([(r, ds) for r, ds in shown if ds], len(self.columns), self.shown_lines, self.order)[1] > floor.outer_size.height
             shape = f" ({len(self.columns)}열 {self.shown_lines}줄" + (", 다 담을 수 없어 스크롤" if over else "") + ")"
         self.notify(f"한 화면 맞춤 {'켬' if self.fit else '끔'}{shape}", timeout=2)
 
