@@ -565,3 +565,15 @@ async def test_summary_explains_the_emoji_only_in_emoji_mode():
         await pilot.press("e")
         await pilot.pause()
         assert "🔨 작업 중" in str(app.query_one("#summary").render())
+
+
+async def test_legend_counts_only_empty_shells_as_empty():
+    backend, app = make(icons="emoji")
+    async with app.run_test(size=(200, 30)) as pilot:
+        await settle(app, pilot)
+        assert "💤 빈 shell 2" in str(app.query_one("#summary").render())
+        backend._update("w1:p3", status="done")  # 상태가 생긴 shell 은 '완료' 에 센다
+        app.poll()
+        await settle(app, pilot)
+        summary = str(app.query_one("#summary").render())
+        assert "💤 빈 shell 1" in summary and "✅ 완료 2" in summary

@@ -271,7 +271,8 @@ class OfficeApp(App):
                 text.append(f"  {EMOJI[key]} {name} {counts[key]}", style=color if counts[key] else "dim")
             elif counts[key] or key not in ("unknown", "stalled", "watching"):
                 text.append(f"  ● {name} {counts[key]}", style=color)
-        text.append(f"  {EMOJI['shell']} 빈 shell {shells}" if emoji else f"  ▫ shell {shells}", style="dim")
+        # 그림 범례의 '빈 shell' 은 판정이 없는 shell 만 센다. 상태가 있는 shell 은 위의 상태에 들어 있다.
+        text.append(f"  {EMOJI['shell']} 빈 shell {counts['shell']}" if emoji else f"  ▫ shell {shells}", style="dim")
         if emoji and self.size.width >= 150:  # 이름 앞 점의 색은 에이전트 종류
             text.append("  ")
             for kind, color in KIND_COLORS.items():
